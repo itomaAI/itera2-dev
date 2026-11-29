@@ -42,7 +42,10 @@
         const ANCHOR_VERSION = 2;
 
         const DEFAULT_CONFIG = {
-          connections: [{ serverUrl: 'http://127.0.0.1:8001', execMode: 'ask', enabled: true }],
+          // 既定では接続を 1 つも持たない（T-0940）。以前は 127.0.0.1:8001 を既定にしていたので、
+          // 同じ機械で別の Itera を開くと、利用者が何も設定しないうちにその機械のサーバーへ繋がった
+          // （2026-11-12 の障害: 空の VFS に合わせてサーバーのディレクトリが消えた・T-0828）。接続は設定アプリで足す。
+          connections: [],
           ignorePatterns: [
             '.git',
             '.venv',
