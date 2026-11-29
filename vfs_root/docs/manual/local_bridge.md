@@ -30,6 +30,10 @@ python3 itera_bridge_server.py detach foo             # remove
 
 Roots are persisted in `~/.itera/roots.json`, so they come back on the next start.
 
+Itera has **no connection by default**: it does not connect anywhere until you add one. Open the settings app
+(Local Bridge) and add the server's address, e.g. `http://127.0.0.1:8001`. (Earlier versions of the daemon added
+`http://127.0.0.1:8001` on its first start; a connection saved that way stays until you remove it.)
+
 To run a **second server on the same machine** with its own roots and identity (for example, one
 server per Itera instance), point it at another config directory with the environment variable
 `ITERA_CONFIG_DIR` (the server reports it as `configDir` in `/api/status`):

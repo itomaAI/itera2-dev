@@ -33,6 +33,16 @@ describe('Local Bridge の設定の読み書き', () => {
     expect((src.match(/MetaOS\.system\.updateConfig\(CONFIG_CATEGORY, /g) || []).length).toBe(2);
   });
 
+  it('デーモン: 既定では接続を 1 つも持たない（T-0940。既定の 127.0.0.1:8001 に黙って繋がない）', () => {
+    const src = read(FILES.daemon);
+    const block = src.slice(
+      src.indexOf('const DEFAULT_CONFIG = {'),
+      src.indexOf('ignorePatterns:', src.indexOf('const DEFAULT_CONFIG = {')),
+    );
+    expect(block).toMatch(/^\s*connections: \[\],$/m);
+    expect(src.includes("serverUrl: 'http://127.0.0.1:8001'")).toBe(false);
+  });
+
   it('設定アプリ: 読む 2 か所と書く 1 か所が層を通る', () => {
     const src = read(FILES.settings);
     expect(src).toMatch(/const CONFIG_CATEGORY = 'local_bridge';/);
