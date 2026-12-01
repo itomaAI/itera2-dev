@@ -8,6 +8,20 @@ export interface AudioOptions {
   maxDurationMs?: number;
 }
 
+/**
+ * 録った音声の型。候補（録れた塊の型 → 録った器の型）のうち、最初に答えのあるものから、パラメータ（`;codecs=…`）を
+ * 落として使う。器はブラウザで違う（Chromium は WebM、Firefox は Ogg）ので、決め打ちにしない —— 以前は `audio/webm` と
+ * 書いていて、Firefox では中身が Ogg なのに WebM と名乗っていた（T-0971）。
+ * Firefox の `MediaRecorder.mimeType` は空なので（Firefox 151 で実測）、塊の型を先に見る。どれも答えないときだけ `audio/webm`。
+ */
+export function recordedAudioType(...candidates: Array<string | undefined | null>): string {
+  for (const candidate of candidates) {
+    const base = (candidate ?? '').split(';')[0].trim().toLowerCase();
+    if (base) return base;
+  }
+  return 'audio/webm';
+}
+
 export class AudioModal {
   constructor() {}
 
@@ -107,7 +121,9 @@ export class AudioModal {
         // Cancelが押されていた場合は破棄して終了
         if (isCancelled) return;
 
-        const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+        const audioBlob = new Blob(audioChunks, {
+          type: recordedAudioType(audioChunks[0]?.type, mediaRecorder.mimeType),
+        });
         const reader = new FileReader();
         reader.onloadend = () => {
           cleanup();
