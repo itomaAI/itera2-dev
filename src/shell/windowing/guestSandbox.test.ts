@@ -54,9 +54,17 @@ describe('guest sandbox', () => {
     }
   });
 
+  it('音を出すことを委ね、カメラ・マイクは委ねない（委ねても opaque origin の getUserMedia は通らない。T-0971）', () => {
+    expect(GUEST_ALLOW_FEATURES).toContain('autoplay');
+    expect(GUEST_ALLOW_FEATURES).not.toContain('camera');
+    expect(GUEST_ALLOW_FEATURES).not.toContain('microphone');
+    const knows = { featurePolicy: { features: () => ['autoplay', 'camera', 'microphone'] } } as unknown as Document;
+    expect(guestAllow(knows)).toBe('autoplay *');
+  });
+
   it('委ねる機能はこの一覧だけ（足すのは、ゲストに何を渡すかの決定）', () => {
     expect([...GUEST_ALLOW_FEATURES].sort()).toEqual(
-      ['clipboard-write', 'local-network', 'local-network-access', 'loopback-network'].sort(),
+      ['autoplay', 'clipboard-write', 'local-network', 'local-network-access', 'loopback-network'].sort(),
     );
   });
 
