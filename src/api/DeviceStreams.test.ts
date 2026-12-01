@@ -233,6 +233,9 @@ describe('DeviceStreams — 開く', () => {
     const w = world({ gum: () => new Promise<FakeStream>((ok) => (give = ok)) });
     const opening = w.ds.open('app1', { id: 's1', video: true });
     await Promise.resolve();
+    // 機器をまだ使っていない流れは、表には在るが、画面には出さない
+    expect(w.ds.count()).toBe(1);
+    expect(w.ds.list()).toEqual([]);
     expect(w.ds.closeAll('app1')).toBe(1);
     give(late);
     await expect(opening).rejects.toThrow(/closed before it opened/);
