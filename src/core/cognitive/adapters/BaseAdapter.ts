@@ -40,7 +40,7 @@ export interface LlmConfig {
  *   - `input` …… キャッシュに当たらず、キャッシュにも書かなかった入力
  *   - `cached` …… キャッシュから読んだ入力
  *   - `cacheWrite` …… キャッシュへ書いた入力（Gemini は報告しないので 0）
- *   - `output` …… 出力
+ *   - `output` …… 出力。思考・推論のトークンを含む（Gemini は別の欄に返すので、アダプタが足す）
  *   - `total` …… 上流が報告した合計（無ければ足したもの）
  *
  * モデルに渡した長さ（文脈の長さ）は `input + cached + cacheWrite`。

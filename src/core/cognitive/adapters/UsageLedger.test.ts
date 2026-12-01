@@ -219,6 +219,39 @@ describe('台帳の行: 書かないとき', () => {
   });
 });
 
+describe('台帳の行: Gemini の思考のトークン（T-0984）', () => {
+  // Gemini は思考を candidatesTokenCount に入れず、thoughtsTokenCount に別に返す。Google は思考も出力の単価で請求する
+  it('思考は出力に足す（入力 ＋ 出力 ＝ 上流の合計）', async () => {
+    respondWith(
+      data({
+        candidates: [{ content: { parts: [{ text: 'x' }] }, finishReason: 'STOP' }],
+        usageMetadata: {
+          promptTokenCount: 1200,
+          cachedContentTokenCount: 800,
+          candidatesTokenCount: 50,
+          thoughtsTokenCount: 250,
+          totalTokenCount: 1500,
+        },
+      }),
+    );
+    await generate(gemini(), GEMINI_BODY);
+    const expected = { input: 400, cached: 800, cacheWrite: 0, output: 300, total: 1500 };
+    expect(rows.map((r) => r.payload.tokens)).toEqual([expected]);
+    expect(lastResult?.usage).toEqual(expected);
+  });
+
+  it('totalTokenCount が無ければ prompt ＋ 出力（思考を含む）', async () => {
+    respondWith(
+      data({
+        candidates: [{ content: { parts: [{ text: 'x' }] } }],
+        usageMetadata: { promptTokenCount: 70, candidatesTokenCount: 5, thoughtsTokenCount: 20 },
+      }),
+    );
+    await generate(gemini(), GEMINI_BODY);
+    expect(rows.map((r) => r.payload.tokens)).toEqual([{ input: 70, cached: 0, cacheWrite: 0, output: 25, total: 95 }]);
+  });
+});
+
 describe('台帳の行: 足した欄', () => {
   const keysOf = (r: Row) => Object.keys(r.payload).sort();
 

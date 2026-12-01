@@ -222,7 +222,8 @@ describe('送信と流れの読み取り', () => {
     expect(result).toEqual({
       provider: 'google',
       model: 'gemini-4-hydrogen',
-      usage: { input: 60, cached: 40, cacheWrite: 0, output: 15, total: 120 },
+      // 出力 ＝ total_output_tokens 15 ＋ total_thought_tokens 5（T-0984）。入力 ＋ 出力 ＝ 上流の合計
+      usage: { input: 60, cached: 40, cacheWrite: 0, output: 20, total: 120 },
       stopReason: 'STOP',
     });
   });
@@ -517,7 +518,7 @@ describe('行頭の yield の停止語（OS のチャットだけ。従来の口
     expect(actions.trailingText).toBe('');
 
     expect(result.stopReason).toBe('STOP');
-    expect(result.usage).toEqual({ input: 60, cached: 40, cacheWrite: 0, output: 15, total: 120 });
+    expect(result.usage).toEqual({ input: 60, cached: 40, cacheWrite: 0, output: 20, total: 120 });
   });
 
   it('停止文字列の頭の改行が出力に残っていたら、改行を重ねずにタグだけを流す', async () => {
