@@ -56,9 +56,18 @@ export function isSameOriginFrame(iframe: { getAttribute(name: string): string |
  *   代わりに fetch する）でも同じ先に届くので、委ねても届く範囲は広がらない。
  *   名前が 3 つあるのは版の違い: `local-network-access` は 2 つをまとめた旧名で、新しい版は 2 つに分けた名前も知る。
  *   下の `guestAllow` が、そのブラウザが知っている名前だけを並べる。
+ * - autoplay: アプリが、利用者の操作を待たずに音を出す（読み上げ・通知音・声で話すアプリ）。Chromium 系は、別オリジンの
+ *   iframe では、その iframe の中を利用者が操作するまで音つきの再生を止める（ホストの画面への操作は数えない）。委ねると、
+ *   ホストへの操作がゲストの分として数えられる。2026-12-01 に Chromium 151 で、委ねていない opaque の枠の policy に
+ *   autoplay が無いことを見た（T-0971）。どんな場合でも鳴ることまでは追わない —— 鳴らなければ、利用者がアプリの中を
+ *   1 度クリックすれば足りる（山内さんの決め）。Firefox は下の `guestAllow` が空を返すので、変わらない。
+ * カメラ・マイク（camera / microphone）は委ねない。委ねても opaque origin の getUserMedia はブラウザが断るので
+ * （Chromium `SecurityError: Invalid security origin`／Firefox `NotAllowedError`。T-0971 で実測）、効かない。
+ * ゲストへは、ホストが取った流れを `MetaOS.device.openStream` で渡す（src/api/DeviceStreams.ts）。
  */
 export const GUEST_ALLOW_FEATURES = [
   'clipboard-write',
+  'autoplay',
   'local-network',
   'loopback-network',
   'local-network-access',
