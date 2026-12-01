@@ -383,7 +383,8 @@ export class GeminiInteractionsAdapter extends BaseLLMAdapter {
     if (usage) {
       const cached = usage.total_cached_tokens || 0;
       const promptTotal = usage.total_input_tokens || 0;
-      const output = usage.total_output_tokens || 0;
+      // total_output_tokens には思考が入らない（total_thought_tokens に別に来る）。両方を出力として数える（T-0984）
+      const output = (usage.total_output_tokens || 0) + (usage.total_thought_tokens || 0);
       result.usage = {
         input: Math.max(0, promptTotal - cached),
         cached,

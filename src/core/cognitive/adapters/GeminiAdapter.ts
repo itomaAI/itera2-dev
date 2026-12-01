@@ -143,7 +143,9 @@ export class GeminiAdapter extends BaseLLMAdapter {
         const cached = finalUsageMetadata.cachedContentTokenCount || 0;
         const promptTotal = finalUsageMetadata.promptTokenCount || 0;
         const input = Math.max(0, promptTotal - cached);
-        const output = finalUsageMetadata.candidatesTokenCount || 0;
+        // candidatesTokenCount には思考が入らない（thoughtsTokenCount に別に来る）。Google は思考も出力の単価で請求するので、
+        // 両方を出力として数える（T-0984。中継の側は T-0939）
+        const output = (finalUsageMetadata.candidatesTokenCount || 0) + (finalUsageMetadata.thoughtsTokenCount || 0);
 
         result.usage = {
           input: input,
