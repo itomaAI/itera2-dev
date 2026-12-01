@@ -26,6 +26,13 @@ export const MAX_STREAMS_PER_PROCESS = 4;
 export const ANSWER_DEADLINE_MS = 30_000;
 /** 候補集めの上限。集め終えた知らせが来ないブラウザ・環境でも、そこまでに集まった候補で進む */
 export const ICE_GATHERING_BOUND_MS = 5_000;
+/**
+ * 映像の送り手に置く上限のビットレート。既定のままだと、同じ機械の中でも帯域の見積もりが低いところから始まり、
+ * 解像度を落として送る（1280x720 のカメラで、Chromium 151 は 320x180 から 20 秒かけて 960x540、Firefox 151 は 15 秒ほど
+ * 960x540。2026-12-01 実測）。上限を上げ・縮小を止め・解像度を保つ設定にすると、両方とも最初から 1280x720 で届いた。
+ * 1280x720 より大きいカメラでは測っていない。
+ */
+export const VIDEO_MAX_BITRATE = 8_000_000;
 
 const FRAME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -45,8 +52,12 @@ export interface TrackLike {
 export interface StreamLike {
   getTracks(): TrackLike[];
 }
+export interface SenderLike {
+  getParameters(): any;
+  setParameters(parameters: any): Promise<unknown>;
+}
 export interface PeerLike {
-  addTrack(track: any, ...streams: any[]): unknown;
+  addTrack(track: any, ...streams: any[]): SenderLike;
   createOffer(): Promise<any>;
   setLocalDescription(description: any): Promise<void>;
   setRemoteDescription(description: any): Promise<void>;
@@ -176,6 +187,7 @@ interface Entry {
   ended: boolean;
   stream: StreamLike | null;
   peer: PeerLike | null;
+  videoSenders: SenderLike[];
   video: boolean;
   audio: boolean;
   since: number;
@@ -253,6 +265,7 @@ export class DeviceStreams {
       ended: false,
       stream: null,
       peer: null,
+      videoSenders: [],
       video: false,
       audio: false,
       since: Date.now(),
@@ -285,7 +298,10 @@ export class DeviceStreams {
 
       const peer = this.deps.createPeer();
       entry.peer = peer;
-      for (const track of tracks) peer.addTrack(track, stream);
+      for (const track of tracks) {
+        const sender = peer.addTrack(track, stream);
+        if (track.kind === 'video') entry.videoSenders.push(sender);
+      }
       peer.addEventListener('connectionstatechange', () => {
         if (peer.connectionState === 'failed') this.end(entry, 'The connection to the app failed.', true);
       });
@@ -320,6 +336,30 @@ export class DeviceStreams {
     } catch (err) {
       this.end(entry, '', false);
       throw new Error(`${WHO}: ${describeMediaError(err)}`);
+    }
+    await this.keepResolution(entry);
+  }
+
+  /**
+   * 映像を、解像度を落とさずに送らせる（理由と測った値は VIDEO_MAX_BITRATE の註）。繋ぐ段が済んでから置く。
+   * ブラウザに断られても流れそのものは使える（解像度が低いところから始まるだけ）ので、失敗にはせず、ホストの記録に残す。
+   */
+  private async keepResolution(entry: Entry): Promise<void> {
+    for (const sender of entry.videoSenders) {
+      if (entry.ended) return;
+      try {
+        const parameters = sender.getParameters();
+        if (!Array.isArray(parameters.encodings) || parameters.encodings.length === 0) parameters.encodings = [{}];
+        parameters.encodings[0].maxBitrate = VIDEO_MAX_BITRATE;
+        parameters.encodings[0].scaleResolutionDownBy = 1;
+        parameters.degradationPreference = 'maintain-resolution';
+        await sender.setParameters(parameters);
+      } catch (err) {
+        console.warn(
+          '[DeviceStreams] The browser refused the sender settings; video may arrive at a lower resolution.',
+          err,
+        );
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import {
   ANSWER_DEADLINE_MS,
   DeviceStreams,
   MAX_STREAMS_PER_PROCESS,
+  VIDEO_MAX_BITRATE,
   parseFrameOptions,
   parseStreamRequest,
 } from './DeviceStreams';
@@ -55,9 +56,20 @@ class FakePeer {
   iceGatheringState = 'new';
   connectionState = 'new';
   failRemote = false;
+  refuseParameters = false;
+  senders: Array<{ kind: string; set: any[] }> = [];
   private listeners = new Map<string, Array<() => void>>();
   addTrack(track: FakeTrack) {
     this.added.push(track);
+    const record = { kind: track.kind, set: [] as any[] };
+    this.senders.push(record);
+    return {
+      getParameters: () => ({ encodings: [{ active: true }] }),
+      setParameters: async (parameters: any) => {
+        if (this.refuseParameters) throw new Error('InvalidModificationError');
+        record.set.push(parameters);
+      },
+    };
   }
   async createOffer() {
     return { type: 'offer', sdp: 'v=0 offer' };
@@ -238,6 +250,34 @@ describe('DeviceStreams — 繋ぐ', () => {
     await w.ds.answer('app1', 's1', ANSWER);
     expect(w.peers[0].remote).toEqual(ANSWER);
     await expect(w.ds.answer('app1', 's1', ANSWER)).rejects.toThrow(/not waiting for an answer/);
+  });
+
+  it('繋いだあと、映像の送り手にだけ「解像度を落とさない」設定を置く', async () => {
+    const w = world();
+    await w.ds.open('app1', { id: 's1', video: true, audio: true });
+    expect(w.peers[0].senders.map((s) => s.set.length)).toEqual([0, 0]);
+    await w.ds.answer('app1', 's1', ANSWER);
+    const [video, audio] = w.peers[0].senders;
+    expect(video.kind).toBe('video');
+    expect(video.set).toEqual([
+      {
+        encodings: [{ active: true, maxBitrate: VIDEO_MAX_BITRATE, scaleResolutionDownBy: 1 }],
+        degradationPreference: 'maintain-resolution',
+      },
+    ]);
+    expect(audio.set).toEqual([]);
+  });
+
+  it('その設定をブラウザが断っても、流れは使える（失敗にしない）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const w = world();
+    await w.ds.open('app1', { id: 's1', video: true });
+    w.peers[0].refuseParameters = true;
+    await expect(w.ds.answer('app1', 's1', ANSWER)).resolves.toBeUndefined();
+    expect(w.ds.count()).toBe(1);
+    expect(w.streams[0].tracks[0].stopped).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it('ほかのプロセスの流れには答えられない。形の違う answer は断る', async () => {
