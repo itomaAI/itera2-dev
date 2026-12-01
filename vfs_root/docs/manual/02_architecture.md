@@ -61,6 +61,8 @@ What that means for an app, in one table:
 | `fetch(url)` to a server on the local network or on this machine (private IPs, `http://127.0.0.1:…`) | allowed once the user has allowed local network access for the Itera site: Chromium-based browsers ask for it, and the permission (`local-network`, `loopback-network`) is delegated to the iframe. Blocked if the user blocks it | — |
 | `MetaOS.fs.resolveUrl(path)` | returns `blob:null/…`, created in the app's own window | — (contract unchanged: path → URL string, valid in this document only) |
 | `navigator.clipboard.writeText` on a user gesture | allowed (`clipboard-write` is delegated to the iframe); `readText` is not | paste arrives as a user action (`paste` event) |
+| `navigator.mediaDevices.getUserMedia` (camera, microphone) | refused by the browser. An opaque origin cannot capture, even when the feature is delegated to the iframe and the user has allowed the site (Chromium: `SecurityError: Invalid security origin`; Firefox: `NotAllowedError`). A page nested in the app inherits the sandbox and is refused too | `MetaOS.device.openStream()` — the host captures and relays a live `MediaStream`; `takePhoto()` / `recordAudio()` for one photo or one recording through the host UI |
+| playing sound before the user has touched the app | `autoplay` is delegated to the iframe on Chromium-based browsers, so a gesture on the Itera page counts for the app. Where the browser still holds playback back, one click inside the app unlocks it | — |
 | `target="_blank"` links | open outside the sandbox (`allow-popups-to-escape-sandbox`) | — |
 
 How a guest document comes to exist: the host puts a small bootstrap in the iframe's `srcdoc`; the bootstrap asks the host for the compiled body (`sys:boot`), receives the entry HTML with its static references replaced by markers plus the referenced files as `Blob` handles, creates `object URL`s **in its own window**, substitutes the markers and writes the body into the same document. The host never hands a URL to a guest, because a URL made by the host would not be readable here.
@@ -143,6 +145,9 @@ The **Guest** environment (where apps run) is isolated from the **Host** (where 
 *   **Network & Hardware (`MetaOS.net`, `MetaOS.device`)**:
     *   `.fetch(url, opts)`: Fetches external APIs (can bypass CORS via proxy).
     *   `.takePhoto(opts)`: Opens the native camera interface.
+    *   `.recordAudio(opts)`: Opens the native recorder; returns the recording as a Data URL (WebM or Ogg depending on the browser — the type is in the URL).
+    *   `.openStream({ video, audio })`: A live camera / microphone stream. The host captures it (a guest cannot, see "The Guest Origin") and hands it to the app over a local `RTCPeerConnection`. Returns a handle `{ stream, tracks, close(), grabFrame(), onended }`. While a stream is open, the host shows which process is using the camera or the microphone, with a Stop button.
+    *   `.listDevices()`: The cameras and microphones the browser knows (`{ kind, label, deviceId, groupId }`).
 
 *   **Vendor libraries (`MetaOS.vendor`)**: Large third-party libraries (pdf.js, MathJax, Monaco) ship with the host under its `vendor/` directory, not in the VFS, and are fetched only when used. A guest never guesses the host URL (no `window.top.location`); it asks:
     *   `.resolve(name)`: Returns `{ name, version, url, entry, worker, dirs }` with absolute URLs (`url` is the library directory; `entry` the main module; `worker` the Web Worker if any). Throws when the name is not in this build, listing what is available.

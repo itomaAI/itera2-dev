@@ -233,6 +233,121 @@
         reject(failure);
       });
     });
+  // ---- カメラ・マイクの流れ（MetaOS.device.openStream。T-0971）
+  // ゲストは opaque origin なので、自分では getUserMedia できない（ブラウザが断る）。ホストが取った流れを、
+  // 同じ機械の中の RTCPeerConnection で受け取る。合図（offer / answer）は RPC で運ぶ。届くのは受信したトラックで、
+  // 圧縮を通っている。圧縮を通らない 1 枚は grabFrame（ホストが元のトラックから取る）。
+  const deviceStreams = new Map();
+  let deviceStreamSeq = 0;
+  const DEVICE_ICE_BOUND_MS = 5000;
+  const deviceIceGathered = (pc) =>
+    new Promise((resolve) => {
+      if (pc.iceGatheringState === 'complete') return resolve();
+      const timer = setTimeout(resolve, DEVICE_ICE_BOUND_MS);
+      pc.addEventListener('icegatheringstatechange', () => {
+        if (pc.iceGatheringState !== 'complete') return;
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  const devicePeerConnected = (pc) =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        if (pc.connectionState === 'connected') resolve();
+        else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          reject(new Error('MetaOS.device.openStream: the connection to the host failed.'));
+        }
+      };
+      pc.addEventListener('connectionstatechange', check);
+      check();
+    });
+  // 手元の側を畳む（接続を閉じ、受信したトラックを止める）。もう畳んであれば null
+  const dropDeviceStream = (id) => {
+    const entry = deviceStreams.get(id);
+    if (!entry) return null;
+    deviceStreams.delete(id);
+    entry.handle.closed = true;
+    try {
+      entry.pc.close();
+    } catch (e) {}
+    entry.handle.stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch (e) {}
+    });
+    return entry;
+  };
+  const openDeviceStream = async (constraints) => {
+    if (typeof RTCPeerConnection !== 'function') {
+      throw new Error('MetaOS.device.openStream: RTCPeerConnection is not available in this browser.');
+    }
+    const c = constraints || {};
+    deviceStreamSeq += 1;
+    const id =
+      'dev_' +
+      Date.now().toString(36) +
+      '_' +
+      deviceStreamSeq.toString(36) +
+      '_' +
+      Math.random().toString(36).slice(2, 8);
+    // ホストが機器を取り、offer を返す（許可の窓が出るのはここ。断られたらここで失敗する）
+    const offer = await transport.requestHost('dev:stream_open', { id, video: c.video, audio: c.audio });
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const stream = new MediaStream();
+    const handle = {
+      id,
+      stream,
+      tracks: offer.tracks || [],
+      closed: false,
+      onended: null,
+      close: async () => {
+        if (!dropDeviceStream(id)) return false;
+        await transport.requestHost('dev:stream_close', { id }).catch(() => {});
+        return true;
+      },
+      grabFrame: async (options) => {
+        if (handle.closed) throw new Error('MetaOS.device: this stream is closed.');
+        return transport.requestHost('dev:stream_grab', { id, options: options || {} });
+      },
+    };
+    // ホストの側で終わった（利用者が止めた・機器が止まった）ら、繋がるのを待っている途中でもここで失敗させる
+    let failOpen = null;
+    const endedWhileOpening = new Promise((_, reject) => {
+      failOpen = reject;
+    });
+    endedWhileOpening.catch(() => {});
+    deviceStreams.set(id, { pc, handle, failOpen });
+    try {
+      pc.addEventListener('track', (ev) => stream.addTrack(ev.track));
+      await pc.setRemoteDescription(offer.sdp);
+      await pc.setLocalDescription(await pc.createAnswer());
+      await deviceIceGathered(pc);
+      const connected = devicePeerConnected(pc);
+      connected.catch(() => {});
+      const local = pc.localDescription;
+      await transport.requestHost('dev:stream_answer', { id, sdp: { type: local.type, sdp: local.sdp } });
+      await Promise.race([connected, endedWhileOpening]);
+    } catch (err) {
+      // 手元がまだ在れば畳み、ホストにも放させる（ホストが先に終えていれば、もう畳んである）
+      if (dropDeviceStream(id)) transport.requestHost('dev:stream_close', { id }).catch(() => {});
+      throw err;
+    }
+    return handle;
+  };
+  transport.on('dev:stream_ended', (p) => {
+    const entry = p && dropDeviceStream(p.id);
+    if (!entry) return;
+    const reason = typeof p.reason === 'string' ? p.reason : '';
+    entry.failOpen(new Error('MetaOS.device.openStream: ' + (reason || 'the stream ended.')));
+    if (typeof entry.handle.onended === 'function') {
+      try {
+        entry.handle.onended(reason);
+      } catch (e) {
+        console.error('[MetaOS.device] onended failed', e);
+      }
+    }
+  });
+
   transport.on('llm:chunk', (p) => {
     const call = p && llmCalls.get(p.id);
     if (!call || typeof p.text !== 'string') return;
@@ -629,6 +744,9 @@
       takePhoto: async (options = {}) => transport.requestHost('dev:photo', { options }),
       recordAudio: async (options = {}) => transport.requestHost('dev:audio', { options }),
       vibrate: async (pattern) => transport.requestHost('dev:vibrate', { pattern }),
+      // カメラ・マイクの生の流れ（ゲストは自分では getUserMedia できない）。取っ手 { id, stream, tracks, close(), grabFrame(), onended } を返す
+      openStream: (constraints) => openDeviceStream(constraints),
+      listDevices: async () => transport.requestHost('dev:devices', {}),
     },
     tools: {
       register: async (toolDef) => {

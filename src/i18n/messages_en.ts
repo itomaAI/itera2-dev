@@ -441,6 +441,10 @@ export const EN = {
 
   // ---- media, recorder, editor, misc
   'audio.stopAndSave': 'Stop & Save',
+  'device.stream.camera': '{app} is using the camera',
+  'device.stream.microphone': '{app} is using the microphone',
+  'device.stream.both': '{app} is using the camera and the microphone',
+  'device.stream.stop': 'Stop',
   'apiKeys.loading': 'Loading providers...',
   'apiKeys.saved': 'API Keys saved.',
   'media.previewNotAvailable': 'Preview Not Available',

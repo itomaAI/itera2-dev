@@ -664,7 +664,9 @@ Large third-party libraries (pdf.js, MathJax, Monaco) ship with the host under i
 **Hardware & Devices (MetaOS.device)**:
 - \`getLocation(opts)\`: Returns { latitude, longitude, accuracy }.
 - \`takePhoto(opts)\`: Opens OS native camera UI, returns image Data URL.
-- \`recordAudio(opts)\`: Opens OS native mic UI, returns audio Data URL.
+- \`recordAudio(opts)\`: Opens OS native mic UI, returns audio Data URL (WebM or Ogg depending on the browser; the type is in the URL).
+- \`openStream({ video, audio })\`: Live camera / microphone as a \`MediaStream\`. 🔴 \`navigator.mediaDevices.getUserMedia\` does NOT work in a guest (opaque origin: the browser refuses to capture there whatever the permissions say). The host captures instead and relays the stream over a local RTCPeerConnection (compressed on the way; nothing leaves the machine). Returns a handle \`h\`: \`h.stream\` (an ordinary MediaStream for \`<video>\`, canvas, MediaRecorder, Web Audio), \`h.tracks\` (what the device delivers: \`kind\`, \`label\`, \`settings\`), \`await h.grabFrame({ type, quality })\` (one frame as a Blob taken from the camera itself, not recompressed; default JPEG — use it when detail matters, e.g. reading text or a still for a model), \`h.onended = (reason) => ...\` (the user pressed Stop in the host UI, or the device went away), \`await h.close()\` (always close: it releases the device). \`video\` / \`audio\` are \`true\` or getUserMedia constraints (\`{ deviceId: { exact: id }, width, height, ... }\`), passed to the host as they are; \`applyConstraints\` on the received tracks does not reach the camera (close and open again). While a stream is open the host shows the user which process is using the camera / microphone. At most 4 per process; closed automatically when the process ends. In a daemon, read frames on a timer or with \`grabFrame()\` (Chromium runs no \`requestAnimationFrame\` in an invisible frame).
+- \`listDevices()\`: \`[{ kind, label, deviceId, groupId }]\` of cameras and microphones (labels are empty until the user has allowed the device once).
 - \`vibrate(pattern)\`: Vibrates the physical device.
 
 **Dynamic Tools (MetaOS.tools)**:

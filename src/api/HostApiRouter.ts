@@ -21,6 +21,7 @@ import { USER_PRINCIPAL } from '../core/vfs/types';
 import { buildChatStatus, buildResetPlan, type ChatStatusInput } from './chatApi';
 import { OS_VERSION } from '../config/version';
 import { postToBundle, type Caller } from './chatPost';
+import type { DeviceStreams } from './DeviceStreams';
 import { EngineCalls, type EngineTable } from './EngineCalls';
 import { LlmCalls, type LlmEndpointLike } from './LlmCalls';
 import { VfsEventFormatter } from '../core/vfs/VfsEventFormatter';
@@ -130,6 +131,8 @@ export interface RouterDeps {
    * 無ければ engine:* は「Engines are not available.」。
    */
   engines?: EngineTable | null;
+  /** ゲストへ渡しているカメラ・マイクの流れの表（MetaOS.device.openStream。T-0971） */
+  deviceStreams?: DeviceStreams | null;
   shell?: IShell;
   /** 会話の一覧・切り替え・保存・読み込み（退避はルートの会話だけが持つ） */
   sessionManager?: ISessionManager;
@@ -929,6 +932,29 @@ export class HostApiRouter {
       }
       return await d.shell.modals.audio.open(options);
     });
+
+    // カメラ・マイクの流れをゲストへ渡す口（MetaOS.device.openStream / listDevices。T-0971）。実体は DeviceStreams.ts。
+    // ゲストは opaque origin で、自分では getUserMedia できない（ブラウザが断る）。ホストが取り、RTCPeerConnection で渡す。
+    // 相手は「呼んだプロセスが開いた流れ」だけ（id で指す。他のプロセスの流れは、無いのと同じ答え）。
+    const deviceStreams = (): DeviceStreams => {
+      if (!d.deviceStreams) throw new Error('Device streams are not available in this host.');
+      return d.deviceStreams;
+    };
+    // プロセスが終わったら、その流れを終える（機器と接続を残さない）
+    d.processManager?.on?.('process_killed', (pid: string) => d.deviceStreams?.closeAll(pid));
+
+    t.registerHandler('dev:devices', async () => deviceStreams().listDevices());
+    t.registerHandler('dev:stream_open', async (payload, sourcePid) => deviceStreams().open(sourcePid, payload));
+    t.registerHandler('dev:stream_answer', async ({ id, sdp }, sourcePid) => {
+      await deviceStreams().answer(sourcePid, id, sdp);
+      return { ok: true };
+    });
+    t.registerHandler('dev:stream_close', async ({ id }, sourcePid) => ({
+      closed: deviceStreams().close(sourcePid, id),
+    }));
+    t.registerHandler('dev:stream_grab', async ({ id, options }, sourcePid) =>
+      deviceStreams().grabFrame(sourcePid, id, options),
+    );
 
     // ==========================================
     // 7. Dynamic Tools (tools)

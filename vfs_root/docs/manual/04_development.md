@@ -251,6 +251,36 @@ console.log(res.data);
 const imageBase64 = await MetaOS.device.takePhoto({ facingMode: 'environment' });
 ```
 
+**Recording Audio**
+```javascript
+// Opens the OS recorder. The Data URL says what the browser recorded (audio/webm on Chromium, audio/ogg on Firefox).
+const audioDataUrl = await MetaOS.device.recordAudio({ maxDurationMs: 30000 });
+```
+
+**Live Camera and Microphone**
+
+`navigator.mediaDevices.getUserMedia` does **not** work in an app: an app runs in an opaque origin (`02_architecture.md` "The Guest Origin"), and browsers refuse to capture there whatever the permissions say. Ask the host for the stream instead:
+
+```javascript
+const cam = await MetaOS.device.openStream({ video: { width: 1280, height: 720 }, audio: true });
+videoEl.srcObject = cam.stream; // an ordinary MediaStream: <video>, canvas, MediaRecorder, Web Audio
+cam.onended = (reason) => {
+  /* the user pressed Stop in the host, or the device went away */
+};
+
+const jpeg = await cam.grabFrame(); // one frame as a Blob, taken from the camera itself (not recompressed)
+const png = await cam.grabFrame({ type: 'image/png' });
+
+await cam.close(); // releases the camera and the microphone
+```
+
+- `video` / `audio` are `true` or `getUserMedia` constraints (`deviceId`, `width`, `height`, `frameRate`, `echoCancellation`, …); they go to the host's `getUserMedia` as they are. To choose a device: `const devices = await MetaOS.device.listDevices()` and pass `{ video: { deviceId: { exact: id } } }`. Labels are empty until the user has allowed the camera or the microphone once.
+- The browser asks the user for permission on behalf of the Itera page the first time. `openStream` rejects when the user refuses.
+- The stream reaches the app through a local `RTCPeerConnection` (nothing leaves the machine), so it is compressed on the way (a video codec such as VP8 or H.264, Opus for audio), and the picture can start at a lower resolution before it settles. `cam.tracks` (`kind`, `label`, `settings`) describes what the device really delivers. When detail matters (reading text, a still for a model), use `cam.grabFrame()`.
+- The tracks in `cam.stream` are received tracks: `applyConstraints` does not reach the camera. To change the resolution or the device, close and open again.
+- While a stream is open, the host shows which process is using the camera or the microphone and lets the user stop it; the app then gets `onended`. Streams are closed when the process ends. A process can hold up to 4 at a time.
+- A daemon (no window) can open a stream too, but Chromium does not run `requestAnimationFrame` / `requestVideoFrameCallback` in an invisible frame: read frames on a timer (`drawImage(video)`), or use `cam.grabFrame()`.
+
 ## 6. Using OS-Native Dialogs (AppUI)
 
 To maintain a consistent look and feel, **do not use browser native `alert()`, `confirm()`, or `prompt()`**. Instead, use the injected `window.AppUI` methods.

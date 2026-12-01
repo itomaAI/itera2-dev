@@ -31,6 +31,8 @@ import { ToolExecutionRecorder } from '../../core/control/ToolExecutionRecorder'
 import { ROOT_ENGINE_ID } from '../../core/control/Engine';
 import { createEngineBundle } from '../../core/control/EngineBundle';
 import { EngineManager } from '../services/EngineManager';
+import { DeviceStreamIndicator } from '../media/DeviceStreamIndicator';
+import { FrameGrabber } from '../media/frameGrabber';
 import { createEngineProcesses } from '../windowing/engineProcesses';
 import { OS_MOVER, type Mover } from '../windowing/processGate';
 import type { ToolShell } from '../../core/control/ToolContext';
@@ -45,6 +47,7 @@ import { registerUITools } from '../../core/control/tools/ui_tools';
 import { ProcessManager } from '../windowing/ProcessManager';
 import { HostTransport } from '../../ipc/HostTransport';
 import { HostApiRouter } from '../../api/HostApiRouter';
+import { DeviceStreams } from '../../api/DeviceStreams';
 
 // Shell Core & Services
 import { UriRouter } from './UriRouter';
@@ -337,6 +340,29 @@ export class SystemBootstrapper {
     // エンジンの一覧の窓（metaos://system/engines）が、束の表を読む（読むだけ。T-0916）
     desktop.bindEngines(engineManager);
 
+    // カメラ・マイクの流れをゲストへ渡す口（MetaOS.device.openStream。T-0971）と、使用中の表示。
+    // 機器を取るのはホストの文書（ゲストは opaque origin で、ブラウザが getUserMedia を断る）。STUN・TURN は使わない
+    const frameGrabber = new FrameGrabber();
+    const streamLabelOf = (pid: string): string => {
+      const proc = processManager.processes.get(pid);
+      if (!proc) return pid;
+      const entry =
+        proc.type === 'daemon'
+          ? appRegistry.getService(proc.app)
+          : appRegistry.getAllApps().find((a) => a.path === proc.path.split(/[?#]/)[0]);
+      return entry?.name ? `${entry.name} (${pid})` : pid;
+    };
+    let streamIndicator: DeviceStreamIndicator | null = null;
+    const deviceStreams = new DeviceStreams({
+      media: () => navigator.mediaDevices ?? null,
+      createPeer: () => new RTCPeerConnection({ iceServers: [] }),
+      send: (pid, action, payload) => processManager.notify(pid, action, payload),
+      grab: (stream, options) => frameGrabber.grab(stream as unknown as MediaStream, options),
+      release: (stream) => frameGrabber.release(stream as unknown as MediaStream),
+      onChange: () => streamIndicator?.refresh(),
+    });
+    streamIndicator = new DeviceStreamIndicator(deviceStreams, streamLabelOf);
+
     new HostApiRouter(transport, {
       vfs,
       configManager,
@@ -349,6 +375,7 @@ export class SystemBootstrapper {
       engineFor: (pid) => engineManager.bundleFor(pid),
       // 呼んだプロセスが持っているエンジン（MetaOS.engine）
       engines: engineManager,
+      deviceStreams,
       sessionManager,
       vendorCatalog: new VendorCatalog(vendorHrefOf(import.meta.env.BASE_URL, document.baseURI)),
       shell: shellFacade as any,
