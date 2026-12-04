@@ -371,7 +371,10 @@
       // ============================================================
       // 最小マークダウン（Handoff の mdRender を Loom の語彙に合わせたもの）
       // ============================================================
-      function mdRender(src, clickRange) {
+      // opts（T-1379。## 報告 を分けて出すときだけ渡す）:
+      //   jump(kind, text)       … 出来事の行に付ける飛び先の鍵。無ければ null
+      //   anchor(kind, at, rest) … 総括・レポートの見出しに付ける鍵。無ければ null
+      function mdRender(src, clickRange, opts) {
         const attrq = (s) => String(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
         const inline = (s) => {
@@ -509,13 +512,17 @@
             const widths = buf.filter((l) => l.trim()).map((l) => (l.match(/^\s*/) || [''])[0].length);
             const pad = widths.length ? Math.min.apply(null, widths) : 0;
             const evBody = buf.length ? renderEventBody(buf.map((l) => l.slice(pad))) : '';
+            const to = opts && opts.jump ? opts.jump(kind, ev[3]) : null;
+            const jump = to
+              ? `<button onclick="showCarried('${esc(to)}')" class="shrink-0 text-[0.6875rem] text-primary hover:underline">報告 ↓</button>`
+              : '';
             out.push(
               `<div class="my-2 pl-2 border-l-2 ${bd} ${evBody ? 'pr-2 pb-2 rounded-r bg-hover/40' : ''}">
                  <div class="flex flex-wrap items-baseline gap-2 py-1">
                    <span class="${cls} font-bold shrink-0">${EVENT_ICON[kind] || '・'}</span>
                    <span class="text-[0.6875rem] font-mono text-text-muted shrink-0">${esc(ev[1])}</span>
                    <span class="font-bold ${cls} shrink-0">${kind}</span>
-                   <span>${inline(withTitles(ev[3]))}</span>
+                   <span>${inline(withTitles(ev[3]))}</span>${jump}
                  </div>
                  ${evBody ? `<div class="mt-1 ml-1 pl-3 border-l border-border-main">${evBody}</div>` : ''}
                </div>`,
@@ -525,10 +532,12 @@
           }
 
           // 総括・レポートの見出しは、時系列の中の「区切り」として目立たせる。
-          const rc = line.match(/^###\s+(総括|レポート)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*(.*)$/);
+          // 「成果物 <日時>（id）」は、レポートなしで完了にした札の成果物が ## 報告 に運ばれたときの見出し
+          const rc = line.match(/^###\s+(総括|レポート|成果物)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*(.*)$/);
           if (rc) {
+            const mark = opts && opts.anchor ? opts.anchor(rc[1], rc[2], rc[3]) : null;
             // ★ 札と日時は縮ませない。縮むと「レポート」の 4 文字が 2 行に割れる（2026-08-23 / T-0003）。
-            out.push(`<div class="mt-4 mb-1 flex items-center gap-2 flex-wrap">
+            out.push(`<div${mark ? ` data-carried="${esc(mark)}"` : ''} class="mt-4 mb-1 flex items-center gap-2 flex-wrap">
               <span class="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full border text-[0.6875rem] font-bold text-success border-success/40 bg-success/10">${rc[1]}</span>
               <span class="shrink-0 whitespace-nowrap text-[0.6875rem] font-mono text-text-muted">${esc(rc[2])}</span>
               <span class="text-[0.6875rem] text-text-muted min-w-0">${inline(withTitles(rc[3]))}</span>
@@ -648,7 +657,7 @@
         '【Loom の作法】着手前に memory/rules/loom.md を読む —— そこが私の動き方の正。',
         '記法の正は docs/manual/loom_notation.md。',
         '以下は要点の再掲であって、文書の代わりにはならない:',
-        '1. 着手前に、親を根まで遡って本文を読む（タスクなら所属プロジェクトの 意図・文脈・履歴 まで）',
+        '1. 着手前に、親を根まで遡って本文を読む（タスクなら所属プロジェクトの 意図・文脈・履歴 まで。## 報告 は履歴の「完了:」の題で選んで読む。迷ったら読む）',
         '2. 畳むのは私の仕事。転記は畳まない（子の総括をそのまま親へ載せる）',
         '3. 決めたその場で 総括／レポート に書く（決定・却下・未解決。却下枠を省略しない）',
         '4. 追記は必ず日時から始める（- YYYY-MM-DD HH:MM 名前: 本文。時刻は get_time で取る）',
@@ -1205,8 +1214,8 @@
                       ? 'bg-success text-text-inverted hover:opacity-90'
                       : 'bg-hover text-text-muted hover:bg-success hover:text-text-inverted',
                     pend
-                      ? '未送の総括を、畳まずそのまま親の履歴へ載せる（この枝は終わらない）'
-                      : '総括を、畳まずそのまま親の履歴へ載せる（この枝は終わらない）。いま未送の総括は 0 件 —— 先に「総括を頼む」',
+                      ? '未送の総括を、畳まずそのまま親の報告へ載せる（この枝は終わらない）'
+                      : '総括を、畳まずそのまま親の報告へ載せる（この枝は終わらない）。いま未送の総括は 0 件 —— 先に「総括を頼む」',
                   )
                 : ''
             }
@@ -1222,6 +1231,58 @@
           ${st.ball === 'ai' ? btn('interruptAI()', '中断', 'bg-warning text-text-inverted hover:opacity-90', 'ここまでと次の一手を書かせてから止める') + btn('handBackToUser()', '← 自分に戻す', 'bg-hover hover:bg-error hover:text-text-inverted', '') : ''}
         </div>`;
       }
+
+      // ---------- 報告（子から運ばれてきたもの。記法 v0.5 §2）を畳んで出す（T-1379） ----------
+      // 本文は 意図 → 文脈 → 履歴 → 成果物 までを出し、札の末尾の ## 報告 は畳む。
+      // 履歴の「完了:」「転記: … より」の行には、その本文（## 報告 の見出し）へ飛ぶ印を付ける。
+      // 開いた札は、この画面を開いている間は開いたままにする（札ごと。保存はしない）。
+      // ★ 開閉を 1 つの変数で持たない: <details> の toggle は遅れて届くので、札を選び直した後に前の札の toggle が来て、
+      //   選び直した札が開いて出る（試しの板で起きた）。
+      const carriedOpenIds = new Set();
+      const carriedKey = (h) => `${h.from}@${h.at}`;
+      function bodyHtml(n) {
+        const plan = sectionRange(n.body, '計画');
+        const r = sectionRange(n.body, LoomCore.CARRIED_SECTION);
+        const lines = String(n.body).split('\n');
+        // ## 報告 が無い札（v0.4 までの形）と、## 報告 が末尾に無い札（手で節を足した札）は、分けずにそのまま出す
+        if (!r || lines.slice(r[1]).some((l) => l.trim())) return mdRender(n.body, plan);
+        const heads = LoomCore.carriedHeads(n.body);
+        const jump = (kind, text) => {
+          const id = (String(text).match(/^\s*((?:P|T)-\d{4})/) || [])[1];
+          if (!id) return null;
+          let h = null;
+          if (kind === '完了') h = heads.filter((x) => x.from === id).pop();
+          else if (kind === '転記' && /より/.test(text)) {
+            const since = (String(text).match(/(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*以降/) || [])[1] || '';
+            h = heads.find((x) => x.from === id && x.at >= since);
+          }
+          return h ? carriedKey(h) : null;
+        };
+        const anchor = (kind, at, rest) => {
+          const from = (String(rest).match(/^[（(]\s*((?:P|T)-\d{4})\s*[）)]/) || [])[1];
+          return from ? carriedKey({ from, at }) : null;
+        };
+        const main = lines.slice(0, r[0] - 1).join('\n');
+        const carried = lines.slice(r[0], r[1]).join('\n');
+        const id = String(n.meta.id);
+        return `${mdRender(main, plan, { jump })}
+          <details id="carried-box" class="mt-5"${carriedOpenIds.has(id) ? ' open' : ''} ontoggle="setCarriedOpen('${esc(id)}', this.open)">
+            <summary class="cursor-pointer text-sm font-bold text-primary pb-1 border-b border-border-main">報告<span class="ml-2 text-[0.6875rem] font-normal text-text-muted">${heads.length} 件</span></summary>
+            ${mdRender(carried, null, { anchor })}
+          </details>`;
+      }
+      window.setCarriedOpen = (id, open) => {
+        if (open) carriedOpenIds.add(id);
+        else carriedOpenIds.delete(id);
+      };
+      window.showCarried = (key) => {
+        const box = DOM('carried-box');
+        if (!box) return;
+        if (selectedId) carriedOpenIds.add(String(selectedId));
+        box.open = true;
+        const el = Array.from(box.querySelectorAll('[data-carried]')).find((e) => e.dataset.carried === key);
+        if (el) el.scrollIntoView({ block: 'start' });
+      };
 
       function renderDetail() {
         const el = DOM('detail');
@@ -1340,7 +1401,7 @@
               ? `<textarea id="f-body" class="w-full h-[420px] bg-card border border-border-main rounded-lg p-4 font-mono text-xs leading-relaxed focus:border-primary focus:outline-none resize-y">\n${esc(n.body)}</textarea>`
               : n.body == null
                 ? `<div class="bg-panel border border-border-main rounded-lg p-5 text-sm text-text-muted italic">本文を読み込めていません（${n.pendingFetch ? '中身がまだ降りてきていない stub です' : '読み込み中か、読めませんでした'}）。右上の再読込を試してください。</div>`
-                : `<div class="bg-panel border border-border-main rounded-lg p-5 text-sm">${mdRender(n.body, sectionRange(n.body, '計画'))}</div>`
+                : `<div class="bg-panel border border-border-main rounded-lg p-5 text-sm">${bodyHtml(n)}</div>`
           }
 
           <div class="mt-5 p-4 rounded-lg bg-panel border border-border-main">
@@ -1365,7 +1426,7 @@
           </div>
 
           ${!proj && n.meta.status === 'inbox' ? `<button onclick="send()" class="mt-5 w-full py-3 rounded-lg bg-primary text-text-inverted font-bold hover:bg-primary/90 shadow transition">この依頼を Itera に送る</button>` : ''}
-          ${!proj && n.meta.status === 'review' ? `<button onclick="setStatus('done')" class="mt-5 w-full py-3 rounded-lg bg-success text-text-inverted font-bold hover:opacity-90 shadow transition" title="このときレポートと成果物が所属プロジェクトの履歴へ運ばれます（上位タスクへは 1 行）">確認したので完了にする（→ 親へ運ぶ）</button>` : ''}
+          ${!proj && n.meta.status === 'review' ? `<button onclick="setStatus('done')" class="mt-5 w-full py-3 rounded-lg bg-success text-text-inverted font-bold hover:opacity-90 shadow transition" title="このときレポートと成果物が所属プロジェクトの報告へ運ばれます（履歴と上位タスクへは 1 行）">確認したので完了にする（→ 親へ運ぶ）</button>` : ''}
         </div>`;
 
         if (prevId === n.meta.id) restoreDraft(draft);
@@ -1625,11 +1686,11 @@
         await refresh();
         await notifyAI(
           `Loom: ${p.meta.id}「${p.meta.title}」から ${r.id} へ継承しました。後継の ## 意図 は${USER}さんが書きます。` +
-            `そのうえで、前任の履歴を全部読み、意図に照らして畳んだものを後継の ## 文脈 に書いてください（文脈生成）。`,
+            `そのうえで、前任の 意図・文脈・履歴・報告 を全部読み、意図に照らして畳んだものを後継の ## 文脈 に書いてください（文脈生成）。`,
         );
       };
 
-      /** 転記（上げる）。**畳まない。**子の総括をそのまま親の履歴へ載せる（デーモンがファイルから読み直して運ぶ）。 */
+      /** 転記（上げる）。**畳まない。**子の総括をそのまま親の ## 報告 へ載せる（親の履歴には 1 行。デーモンがファイルから読み直して運ぶ）。 */
       window.pushUp = async () => {
         const n = rawCurrent();
         if (!n) return;
@@ -1721,10 +1782,10 @@
         const n = rawCurrent();
         if (!n) return;
         const map = {
-          文脈生成: `${n.meta.id}「${n.meta.title}」の ## 文脈 を作ってください。親（および必要なら傍系）の履歴を**全部**読み、この札の ## 意図 に照らして畳みます。書式は記法 §5（源ごとに ### 、取り込み点は #### に「… まで」）。`,
-          追随: `${n.meta.id}「${n.meta.title}」の ## 文脈 が古びています。源 ${source || ''} の、取り込み点より後の差分だけを畳んで **追記**してください（#### 追随 <日時>（<源> を <日時> まで））。既存の記述は消さないこと。`,
+          文脈生成: `${n.meta.id}「${n.meta.title}」の ## 文脈 を作ってください。親（および必要なら傍系）の 意図・文脈・履歴・報告 を**全部**読み、この札の ## 意図 に照らして畳みます。書式は記法 §5（源ごとに ### 、取り込み点は #### に「… まで」）。`,
+          追随: `${n.meta.id}「${n.meta.title}」の ## 文脈 が古びています。源 ${source || ''} の、取り込み点より後の差分（履歴の行と、その間に ## 報告 へ運ばれてきた本文）だけを畳んで **追記**してください（#### 追随 <日時>（<源> を <日時> まで））。既存の記述は消さないこと。`,
           再生成: `${n.meta.id}「${n.meta.title}」の ## 文脈 が肥大しています。意図に照らして畳み直してください（再生成）。**文脈は写しなので丸ごと書き換えてよい**が、## 履歴 に「再生成: …（前版は … 生成）」の 1 行を残すこと。`,
-          総括: `${n.meta.id}「${n.meta.title}」の ## 履歴 に「### 総括 <日時>」を書いてください。前回の区切り以降の 決定・却下・未解決 を、決定は 1 行で、却下枠を省略せずに。`,
+          総括: `${n.meta.id}「${n.meta.title}」の ## 履歴 に「### 総括 <日時>」を書いてください。前回の区切り以降（履歴の行と、その間に ## 報告 へ運ばれてきた本文）を読み、意図・経緯・決定・却下・未解決 を、決定は 1 行で、却下枠を省略せずに。`,
           レポート: `${n.meta.id}「${n.meta.title}」の ## 進捗 に「### レポート <日時>」を書いてください（決定・却下・未解決）。これを書いてから閉じます。`,
         };
         await notifyAI(`Loom: ${map[kind] || kind}`);
@@ -2651,6 +2712,64 @@
           !/pushUp\(\)/.test(opsRoot) && !/closeMerge\(\)/.test(opsRoot),
           opsRoot,
         );
+
+        // ---- 報告（記法 v0.5）: 札の末尾の ## 報告 は畳んで出し、履歴の出来事の行から本文へ飛べる（T-1379）----
+        const carriedBody = [
+          '## 履歴',
+          '',
+          '- 2026-12-04 09:00 起票: T-9401「子」',
+          '- 2026-12-04 10:00 完了: T-9401「子」 ／ 成果物あり',
+          '- 2026-12-04 11:00 転記: P-9402「枝」より（2026-12-04 10:30 以降の総括 1 件）',
+          '',
+          '## 成果物',
+          '',
+          '## 報告',
+          '',
+          '### レポート 2026-12-04 09:30（T-9401）',
+          '**決定**',
+          '- 子の決定',
+          '',
+          '### 総括 2026-12-04 10:30（P-9402）',
+          '- 枝の総括',
+          '',
+        ].join('\n');
+        const wasOpen = carriedOpenIds.has('P-9400');
+        try {
+          carriedOpenIds.delete('P-9400');
+          const bh = bodyHtml({ meta: { id: 'P-9400', kind: 'project' }, body: carriedBody });
+          ok('報告: 畳んで出す', /<details id="carried-box" class="mt-5" ontoggle/.test(bh), bh.slice(0, 300));
+          carriedOpenIds.add('P-9400');
+          ok(
+            '報告: 開いた札は開いて出す',
+            /<details id="carried-box" class="mt-5" open ontoggle/.test(
+              bodyHtml({ meta: { id: 'P-9400', kind: 'project' }, body: carriedBody }),
+            ),
+            null,
+          );
+          ok(
+            '報告: 完了と転記の行に、本文へ飛ぶ印が付く',
+            /showCarried\('T-9401@2026-12-04 09:30'\)/.test(bh) && /showCarried\('P-9402@2026-12-04 10:30'\)/.test(bh),
+            (bh.match(/showCarried\('[^']*'\)/g) || []).join(' '),
+          );
+          ok(
+            '報告: 見出しに飛び先が付く',
+            /data-carried="T-9401@2026-12-04 09:30"/.test(bh) && /data-carried="P-9402@2026-12-04 10:30"/.test(bh),
+            (bh.match(/data-carried="[^"]*"/g) || []).join(' '),
+          );
+          ok('報告: 起票の行には印が付かない', (bh.match(/showCarried\(/g) || []).length === 2, null);
+          const oldForm = bodyHtml({
+            meta: { id: 'P-9400', kind: 'project' },
+            body: '## 履歴\n\n- 2026-12-04 10:00 完了: T-9401「子」\n\n### レポート 2026-12-04 09:30（T-9401）\n- 子の決定\n\n## 成果物\n',
+          });
+          ok(
+            '報告: 節の無い札（v0.4 までの形）はそのまま出す',
+            !/carried-box/.test(oldForm) && !/showCarried/.test(oldForm) && /子の決定/.test(oldForm),
+            oldForm.slice(0, 300),
+          );
+        } finally {
+          if (wasOpen) carriedOpenIds.add('P-9400');
+          else carriedOpenIds.delete('P-9400');
+        }
 
         // 畳んだ枝の子孫を根として描き直さない（T-0003：畳むと増えていた）
         const foldRows = renderRows(

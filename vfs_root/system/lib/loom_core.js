@@ -60,6 +60,9 @@
   var SECTIONS_P = ['意図', '文脈', '履歴', '成果物'];
   var SECTIONS_T = ['依頼', '計画', '追加要望', '進捗', '確認事項', '成果物'];
   var EVENTS = ['分岐', '継承', '起票', '分解', '完了', '転記', '中止', '再生成', '追随'];
+  // 子から運ばれてきた本文の置き場（記法 v0.5 §2「報告」。T-1379）。最初に運ばれてきたときに、札の末尾に出来る。
+  // SECTIONS_P には入れない: 無い札も正しい札である（v0.4 までの札は、運ばれてきた本文を履歴の中に持つ）
+  var CARRIED_SECTION = '報告';
 
   var isProject = function (n) {
     return !!n && n.meta.kind === 'project';
@@ -206,6 +209,64 @@
       .concat('', String(text).trim(), '')
       .concat(tail)
       .join('\n');
+  }
+
+  /**
+   * 子から運ばれてきたものを足す（記法 v0.5 §2「報告」。T-1379）。
+   * 出来事の 1 行は logSec（プロジェクトの 履歴）へ、本文の塊は ## 報告 へ。**逐語**（中身を読まない・畳まない）。
+   *   blocks: 見出しから始まる塊の配列（'### レポート <日時>（T-0001）\n…'）。空なら出来事の行だけを書く
+   * ## 報告 が無ければ札の末尾に作る（appendToSection の「節が無いとき」）。
+   * 運んだ証拠（完了: <id>）・未送の判定・古びの判定は、どれも出来事の行の側 ＝ 履歴を見る。そこは変えていない。
+   */
+  function appendCarried(body, logSec, eventLine, blocks) {
+    var out = appendToSection(body, logSec, eventLine);
+    var bs = (blocks || [])
+      .map(function (b) {
+        return String(b).replace(/\s+$/, '');
+      })
+      .filter(Boolean);
+    if (!bs.length) return out;
+    // 塊の前に空行を 1 つ（節の頭でも、前の塊の後ろでも）
+    return appendToSection(
+      out,
+      CARRIED_SECTION,
+      bs
+        .map(function (b) {
+          return '\n' + b;
+        })
+        .join('\n'),
+    );
+  }
+
+  /**
+   * ## 報告 の中の塊の見出し。[{ kind, at, from, line }]（line は body の行の添字）。中身は読まない。
+   * 履歴の「完了: T-0001」から本文を引くときの鍵は、見出しの末尾の出どころ（from）。
+   */
+  function carriedHeads(body) {
+    var r = sectionRange(body, CARRIED_SECTION);
+    if (!r) return [];
+    var lines = String(body).split('\n');
+    var out = [];
+    for (var i = r[0]; i < r[1]; i++) {
+      var m = lines[i].match(/^###\s+(\S+)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*[（(]\s*((?:P|T)-\d{4})\s*[）)]/);
+      if (m) out.push({ kind: m[1], at: m[2], from: m[3], line: i });
+    }
+    return out;
+  }
+
+  /**
+   * 節の並びと範囲。[{ name, start, end }]（start は見出しの行の添字、end はその節の最後の行の次）。
+   * front matter つきの全文にも使える（道具が「どの行からどの行までがどの節か」を返すのに使う）。
+   */
+  function sectionSpans(text) {
+    var lines = String(text).split('\n');
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      if (!/^## /.test(lines[i])) continue;
+      if (out.length) out[out.length - 1].end = i;
+      out.push({ name: lines[i].slice(3).trim(), start: i, end: lines.length });
+    }
+    return out;
   }
 
   // 計画のチェックボックス。[ ]=未着手 [~]=作業中 [x]=完了
@@ -1089,6 +1150,62 @@
       extra,
     );
 
+    // 運ばれてきたものの置き場（記法 v0.5）。出来事の行は履歴へ、本文は末尾の ## 報告 へ
+    var c1 = appendCarried(n.body, '履歴', '- 2026-08-24 09:00 完了: T-0043「次」 ／ 成果物あり', [
+      '### レポート 2026-08-24 08:00（T-0043）\n**決定**\n- 子の決定\n\n**成果物**\n- sub.md',
+    ]);
+    ok('運ぶ: ## 報告 を末尾に作る', sectionNames(c1).join(',') === '意図,文脈,履歴,成果物,報告', sectionNames(c1));
+    ok(
+      '運ぶ: 履歴には出来事の 1 行だけ',
+      /完了: T-0043/.test(sectionText(c1, '履歴')) && !/子の決定/.test(sectionText(c1, '履歴')),
+      sectionText(c1, '履歴').slice(-120),
+    );
+    ok(
+      '運ぶ: 本文は ## 報告 に逐語で',
+      sectionText(c1, '報告') ===
+        '### レポート 2026-08-24 08:00（T-0043）\n**決定**\n- 子の決定\n\n**成果物**\n- sub.md',
+      sectionText(c1, '報告'),
+    );
+    var c2 = appendCarried(
+      c1,
+      '履歴',
+      '- 2026-08-24 10:00 転記: P-0003「子」より（2026-08-24 09:30 以降の総括 1 件）',
+      ['### 総括 2026-08-24 09:30（P-0003）\n- 子の総括'],
+    );
+    var hs = carriedHeads(c2);
+    ok(
+      '運ぶ: 2 つ目は ## 報告 の後ろに積む',
+      hs.length === 2 && hs[0].from === 'T-0043' && hs[1].kind === '総括' && hs[1].from === 'P-0003',
+      hs,
+    );
+    ok(
+      '運ぶ: 塊の間は空行 1 つ',
+      /- sub\.md\n\n### 総括 2026-08-24 09:30（P-0003）\n- 子の総括\n$/.test(c2),
+      c2.slice(-80),
+    );
+    var dc = derive({ meta: n.meta, body: c2 });
+    ok('運ぶ: 運んだ証拠は履歴の行', dc.completed.join(',') === 'T-0042,T-0043', dc.completed);
+    ok('運ぶ: 運ばれてきた総括は自分の総括に数えない', dc.ownRecaps === 2 && dc.pending === 1, [
+      dc.ownRecaps,
+      dc.pending,
+    ]);
+    ok('運ぶ: 最後の日時は履歴の行', dc.lastLogAt === '2026-08-24 10:00', dc.lastLogAt);
+    ok(
+      '運ぶ: 塊が無ければ ## 報告 を作らない',
+      sectionNames(appendCarried(n.body, '履歴', '- 2026-08-24 09:00 完了: T-0043「次」', [])).indexOf('報告') < 0,
+      null,
+    );
+    var sp = sectionSpans(c2);
+    ok(
+      '節の範囲: 並びと、最後の節が末尾まで',
+      sp
+        .map(function (s) {
+          return s.name;
+        })
+        .join(',') === '意図,文脈,履歴,成果物,報告' && sp[sp.length - 1].end === c2.split('\n').length,
+      sp,
+    );
+
     // 派生値
     var d = derive(n);
     ok('派生: 最後の日時', d.lastLogAt === '2026-08-23 11:00', d.lastLogAt);
@@ -1187,6 +1304,7 @@
     SECTIONS_P: SECTIONS_P,
     SECTIONS_T: SECTIONS_T,
     EVENTS: EVENTS,
+    CARRIED_SECTION: CARRIED_SECTION,
     isProject: isProject,
     statusDef: statusDef,
     isClosed: isClosed,
@@ -1201,6 +1319,9 @@
     sectionNames: sectionNames,
     appendToSection: appendToSection,
     replaceSection: replaceSection,
+    appendCarried: appendCarried,
+    carriedHeads: carriedHeads,
+    sectionSpans: sectionSpans,
     planStats: planStats,
     parseContext: parseContext,
     parseRecaps: parseRecaps,
