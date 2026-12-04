@@ -64,9 +64,11 @@
     <div class="flex-1 flex min-h-0 relative">
       <!-- スマホ幅では一覧を引き出しにする（md 未満で畳む。既定は隠す。札を選ぶと閉じる） -->
       <div id="list-overlay" onclick="toggleList()" class="fixed inset-0 bg-black/50 z-20 hidden md:hidden"></div>
+      <!-- 幅は md 以上でだけ変えられる（下の resizer が CSS 変数 list-w を置く。引き出しのときは w-80 のまま） -->
+      <!-- ★ HTML のコメントにハイフン 2 つを続けて書かない。画面写真（DOM を XML にして描く）が「not well-formed」で失敗する -->
       <aside
         id="list-pane"
-        class="absolute md:relative inset-y-0 left-0 z-30 w-80 max-w-[85vw] md:max-w-none bg-panel md:bg-transparent shrink-0 border-r border-border-main flex flex-col min-h-0 transform -translate-x-full md:translate-x-0 transition-transform duration-200 shadow-2xl md:shadow-none"
+        class="absolute md:relative inset-y-0 left-0 z-30 w-80 md:w-[var(--list-w,20rem)] max-w-[85vw] md:max-w-[calc(100vw-20rem)] bg-panel md:bg-transparent shrink-0 border-r border-border-main flex flex-col min-h-0 transform -translate-x-full md:translate-x-0 transition-transform duration-200 shadow-2xl md:shadow-none"
       >
         <div id="views" class="flex flex-wrap gap-1 p-3 border-b border-border-main shrink-0"></div>
         <div id="filters" class="px-3 py-2 border-b border-border-main shrink-0">
@@ -83,6 +85,11 @@
         </div>
         <div id="list" class="flex-1 overflow-y-auto p-2"></div>
       </aside>
+      <div
+        id="list-resizer"
+        class="hidden md:block w-1 -ml-px shrink-0 cursor-col-resize hover:bg-primary/40 active:bg-primary/60 transition-colors"
+        title="ドラッグで幅を変える（ダブルクリックで元の幅）"
+      ></div>
       <main id="detail" class="flex-1 overflow-y-auto min-h-0"></main>
     </div>
 
@@ -267,6 +274,62 @@
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;');
+
+      // ---------- 一覧の幅を変える（T-1380） ----------
+      // 一覧と本文の境をドラッグする。幅は画面の大きさに依る見た目なので、板の記録（loom_ui.json。端末をまたいで同じ）
+      // ではなく端末の側（App.Local）に憶える。効くのは md 以上の幅だけ（狭い画面では一覧は引き出しで、幅は決まっている）。
+      const LIST_W = { key: 'listWidth', min: 240, max: 720 };
+      function applyListWidth(w) {
+        const pane = DOM('list-pane');
+        if (w == null) return pane.style.removeProperty('--list-w');
+        pane.style.setProperty('--list-w', Math.round(Math.max(LIST_W.min, Math.min(LIST_W.max, w))) + 'px');
+      }
+      async function loadListWidth() {
+        try {
+          const w = await App.Local.get(LIST_W.key);
+          if (typeof w === 'number' && isFinite(w)) applyListWidth(w);
+        } catch (e) {
+          AppUI.notify('一覧の幅の記録を読めませんでした: ' + errMsg(e), 'warning', 4000);
+        }
+      }
+      (() => {
+        const bar = DOM('list-resizer');
+        let dragging = false;
+        const keep = async (w) => {
+          try {
+            if (w == null) await App.Local.remove(LIST_W.key);
+            else await App.Local.set(LIST_W.key, w);
+          } catch (e) {
+            AppUI.notify('一覧の幅を保存できませんでした: ' + errMsg(e), 'warning', 4000);
+          }
+        };
+        let moved = false;
+        bar.addEventListener('pointerdown', (e) => {
+          dragging = true;
+          moved = false;
+          bar.setPointerCapture(e.pointerId);
+          document.body.style.userSelect = 'none'; // ドラッグの間、文字が選ばれないように
+          e.preventDefault();
+        });
+        bar.addEventListener('pointermove', (e) => {
+          if (!dragging) return;
+          moved = true;
+          applyListWidth(e.clientX - DOM('list-pane').getBoundingClientRect().left);
+        });
+        const end = () => {
+          if (!dragging) return;
+          dragging = false;
+          document.body.style.userSelect = '';
+          // 押しただけ（動かしていない）なら憶えない
+          if (moved) keep(Math.round(DOM('list-pane').getBoundingClientRect().width));
+        };
+        bar.addEventListener('pointerup', end);
+        bar.addEventListener('pointercancel', end);
+        bar.addEventListener('dblclick', () => {
+          applyListWidth(null);
+          keep(null);
+        });
+      })();
 
       // ============================================================
       // 解析と系譜 —— 実体は核（system/lib/loom_core.js）にある（T-0531）。
@@ -2714,6 +2777,7 @@
           USER = String(p.username || '').split(/[\s(（]/)[0] || 'user';
         } catch (e) {}
         // 札の一覧はデーモン（system/services/loom.html）の写しから受け取る。デーモンが居なければ掲示を出す
+        await loadListWidth();
         await refresh();
         // ★ 札を読み終えてから。初回の既定（子を持つ札を畳む）が nodes に依る（T-0202）。
         await loadUiState();
