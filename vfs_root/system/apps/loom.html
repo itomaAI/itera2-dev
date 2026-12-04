@@ -69,6 +69,18 @@
         class="absolute md:relative inset-y-0 left-0 z-30 w-80 max-w-[85vw] md:max-w-none bg-panel md:bg-transparent shrink-0 border-r border-border-main flex flex-col min-h-0 transform -translate-x-full md:translate-x-0 transition-transform duration-200 shadow-2xl md:shadow-none"
       >
         <div id="views" class="flex flex-wrap gap-1 p-3 border-b border-border-main shrink-0"></div>
+        <div id="filters" class="px-3 py-2 border-b border-border-main shrink-0">
+          <input
+            id="flt-q"
+            type="search"
+            placeholder="題・id で絞り込み"
+            autocomplete="off"
+            oninput="onFilterQuery(this.value)"
+            class="w-full px-2.5 py-1 rounded border border-border-main bg-transparent text-xs outline-none focus:border-primary"
+          />
+          <div id="flt-chips" class="hidden"></div>
+          <div id="flt-note" class="hidden"></div>
+        </div>
         <div id="list" class="flex-1 overflow-y-auto p-2"></div>
       </aside>
       <main id="detail" class="flex-1 overflow-y-auto min-h-0"></main>
@@ -150,6 +162,16 @@
       let showClosed = false;
       let showTasks = true;
       const collapsed = new Set();
+
+      // ---------- 絞り込み（T-1380） ----------
+      // 絞り込みは「いまの画面が全部開いたときに出す札」を狭めるだけで、つまみ（タスク・閉じたもの）と上の列の意味は変えない。
+      // 条件は保存しない（次に開いたときは全部が出る）。開閉の記録（collapsed・loom_ui.json）にも触らない:
+      // 絞り込み中の木は全部開いて出し、その間の開閉は fCollapsed に持つ（条件を変えると空に戻す）。
+      const fStatuses = new Set(); // タスクの状態（T_STATUS の鍵）
+      let fQuery = '';
+      const fCollapsed = new Set();
+      let fFoldable = []; // 絞り込み中の木に出ている、子を持つ行の id（「すべて閉じる」が畳む相手）
+      const filterOn = () => view !== 'census' && (fStatuses.size > 0 || fQuery.trim() !== '');
 
       // ---------- 開閉状態を憶える（T-0202） ----------
       // ★ 板のディレクトリ（DIR）には置かない。全景がファイル数と札の数を突き合わせるので、
@@ -597,7 +619,13 @@
       };
 
       // すべて開く／すべて閉じる（T-0202）。畳んだ既定から戻れるようにするためのもの。
+      // 絞り込み中は、絞り込みの間だけの開閉（fCollapsed）を動かす。憶えている開閉には触らない。
       window.collapseAll = () => {
+        if (filterOn()) {
+          fCollapsed.clear();
+          for (const id of fFoldable) fCollapsed.add(id);
+          return renderList();
+        }
         collapsed.clear();
         for (const n of nodes) if (hasKids(n)) collapsed.add(n.meta.id);
         openPathTo(selectedId); // 閉じた瞬間に、選んでいる札を見失わない
@@ -605,6 +633,10 @@
         renderAll();
       };
       window.expandAll = () => {
+        if (filterOn()) {
+          fCollapsed.clear();
+          return renderList();
+        }
         collapsed.clear();
         saveUiState();
         renderAll();
@@ -666,21 +698,37 @@
         </button>`;
       }
 
+      /** 絞り込み中の「上の札」: 当たっていないが、下に当たりが在るので残した札。id・題・下に在る当たりの数だけを出す */
+      function pathCard(n, hits) {
+        const on = n.meta.id === selectedId;
+        return `<button onclick="select('${n.meta.id}')"
+          class="w-full text-left px-2 py-1 mb-1 rounded border flex items-center gap-1.5 text-[0.6875rem] text-text-muted transition ${on ? 'bg-panel border-primary' : 'border-transparent hover:bg-hover'}">
+          <span class="font-mono shrink-0">${esc(n.meta.id)}</span>
+          <span class="flex-1 truncate ${isProject(n) ? 'font-bold' : ''} ${isClosed(n) ? 'line-through' : ''}">${esc(n.meta.title)}</span>
+          <span class="font-mono shrink-0">${hits}</span>
+        </button>`;
+      }
+
       /**
        * 系譜。プロジェクトが主役で、タスクはその下にぶら下がる。
        * どの札を・どの順に・どの深さで出すかは核（lineage.treeRows）が決める。ここは行を描くだけ。
        */
-      function renderTree(el) {
-        const rows = LINEAGE.treeRows({ showClosed, showTasks, collapsed });
+      function renderTree(el, filtered) {
+        const rows = filtered || LINEAGE.treeRows({ showClosed, showTasks, collapsed });
         const out = rows.map((r) => {
+          // 絞り込み中、当たっていない行（下に当たりが在るので残した札）は細い 1 行で出す
+          const path = !!filtered && !r.hit;
           const knob = r.kids
-            ? `<button onclick="toggleNode('${r.id}')" class="shrink-0 w-4 pt-3 text-text-muted hover:text-primary transition">${r.collapsed ? '▸' : '▾'}</button>`
+            ? `<button onclick="toggleNode('${r.id}')" class="shrink-0 w-4 ${path ? 'pt-0.5' : 'pt-3'} text-text-muted hover:text-primary transition">${r.collapsed ? '▸' : '▾'}</button>`
             : '<span class="shrink-0 w-4"></span>';
-          return `<div id="row-${esc(r.id)}" class="flex items-start gap-1" style="margin-left:${r.depth * 14}px">${knob}<div class="flex-1 min-w-0">${nodeCard(byId(r.id), 0)}</div></div>`;
+          const card = path ? pathCard(byId(r.id), r.hits) : nodeCard(byId(r.id), 0);
+          return `<div id="row-${esc(r.id)}" class="flex items-start gap-1" style="margin-left:${r.depth * 14}px">${knob}<div class="flex-1 min-w-0">${card}</div></div>`;
         });
         el.innerHTML =
           out.join('') ||
-          `<div class="text-center text-text-muted text-xs py-10 italic">プロジェクトがありません。「＋ プロジェクト」で始めてください。</div>`;
+          (filtered
+            ? EMPTY_LIST
+            : `<div class="text-center text-text-muted text-xs py-10 italic">プロジェクトがありません。「＋ プロジェクト」で始めてください。</div>`);
         if (selectedId && selectedId !== lastTreeScrollId) {
           const row = el.querySelector(`#row-${CSS.escape(String(selectedId))}`);
           if (row) row.scrollIntoView({ block: 'center' });
@@ -782,14 +830,72 @@
           </div>`;
       }
 
+      const EMPTY_LIST = `<div class="text-center text-text-muted text-xs py-10 italic">該当なし</div>`;
+
+      /**
+       * 絞り込みの土台 ＝ いまの画面が、全部開いたときに出す札。
+       * 系譜では、つまみ（タスク・閉じたもの）が通す札。「閉じたもの」を切っていても木に出る閉じた札は、
+       * 開いた子孫への道として出ているだけなので、ここには入れない（当たりにも数えない）。
+       */
+      function filterBase() {
+        if (view === 'tree') return nodes.filter((n) => (showClosed || !isClosed(n)) && (showTasks || isProject(n)));
+        return nodes.filter(VIEWS[view].test);
+      }
+
       function renderList() {
         const el = DOM('list');
-        if (view === 'tree') return renderTree(el);
+        DOM('filters').classList.toggle('hidden', view === 'census');
         if (view === 'census') return renderCensus(el);
-        const items = nodes.filter(VIEWS[view].test);
-        el.innerHTML = items.length
-          ? items.map((n) => nodeCard(n, 0)).join('')
-          : `<div class="text-center text-text-muted text-xs py-10 italic">該当なし</div>`;
+        const base = filterBase();
+        if (!filterOn()) {
+          fFoldable = [];
+          if (view === 'tree') renderTree(el);
+          else el.innerHTML = base.map((n) => nodeCard(n, 0)).join('') || EMPTY_LIST;
+          return renderFilters(base, null, 0);
+        }
+        const hit = LoomCore.cardFilter({ statuses: [...fStatuses], q: fQuery });
+        if (view !== 'tree') {
+          const items = base.filter(hit);
+          el.innerHTML = items.map((n) => nodeCard(n, 0)).join('') || EMPTY_LIST;
+          return renderFilters(base, items.length, 0);
+        }
+        const hits = new Set(base.filter(hit).map((n) => n.meta.id));
+        const f = LoomCore.filterRows(LINEAGE.treeRows({ showClosed, showTasks }), (r) => hits.has(r.id), fCollapsed);
+        fFoldable = f.rows.filter((r) => r.kids).map((r) => r.id);
+        renderTree(el, f.rows);
+        // 「閉じたもの」を切っているせいで出ていない当たりは、黙って隠さずに枚数を出す
+        const closedHits = showClosed
+          ? 0
+          : nodes.filter((n) => isClosed(n) && (showTasks || isProject(n)) && hit(n)).length;
+        renderFilters(base, f.total, closedHits);
+      }
+
+      /** 絞り込みの欄の下: 状態の印（土台に在る状態だけ・枚数は語に当たるもの）と、絞り込み中の掲示 */
+      function renderFilters(base, total, closedHits) {
+        const byQuery = LoomCore.cardFilter({ q: fQuery });
+        const count = {};
+        const present = new Set(fStatuses); // 選んでいる状態は、土台に無くても外せるように出す
+        for (const n of base) {
+          if (isProject(n)) continue;
+          const k = LoomCore.statusKey(n);
+          present.add(k);
+          if (byQuery(n)) count[k] = (count[k] || 0) + 1;
+        }
+        const chips = Object.keys(T_STATUS)
+          .filter((k) => present.has(k))
+          .map((k) => {
+            const on = fStatuses.has(k);
+            return `<button onclick="toggleStatusFilter('${k}')" class="px-2 py-0.5 rounded-full border text-[0.6875rem] transition ${on ? 'bg-primary border-primary text-text-inverted' : 'border-border-main text-text-muted hover:bg-hover'}">${T_STATUS[k].label}<span class="ml-1 opacity-70">${count[k] || 0}</span></button>`;
+          })
+          .join('');
+        DOM('flt-chips').className = chips ? 'flex flex-wrap gap-1 mt-2' : 'hidden';
+        DOM('flt-chips').innerHTML = chips;
+        const note = DOM('flt-note');
+        note.className = total == null ? 'hidden' : 'flex items-center gap-2 mt-2 text-[0.6875rem] text-text-muted';
+        note.innerHTML =
+          total == null
+            ? ''
+            : `<span>絞り込み ${total} 枚</span>${closedHits ? `<button onclick="toggleClosed()" class="underline hover:text-primary transition">閉じたもの ${closedHits} 枚</button>` : ''}<button onclick="clearFilter()" class="ml-auto px-2 py-0.5 rounded hover:bg-hover hover:text-text-main transition">解除</button>`;
       }
 
       // ---------- 掲示 ----------
@@ -1299,8 +1405,38 @@
         renderAll();
       };
       window.toggleNode = (id) => {
+        if (filterOn()) {
+          // 絞り込み中の開閉は、その間だけのもの（憶えない）
+          fCollapsed.has(id) ? fCollapsed.delete(id) : fCollapsed.add(id);
+          return renderList();
+        }
         collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
         saveUiState();
+        renderList();
+      };
+      // ---- 絞り込み（T-1380）。条件を変えたら、全部開いて頭から出す ----
+      function filterChanged() {
+        fCollapsed.clear();
+        renderList();
+        DOM('list').scrollTop = 0;
+      }
+      window.toggleStatusFilter = (k) => {
+        fStatuses.has(k) ? fStatuses.delete(k) : fStatuses.add(k);
+        filterChanged();
+      };
+      let fQueryTimer = null;
+      window.onFilterQuery = (v) => {
+        fQuery = v;
+        clearTimeout(fQueryTimer);
+        fQueryTimer = setTimeout(filterChanged, 150);
+      };
+      window.clearFilter = () => {
+        clearTimeout(fQueryTimer);
+        fStatuses.clear();
+        fQuery = '';
+        DOM('flt-q').value = '';
+        fCollapsed.clear();
+        lastTreeScrollId = null; // 解いたら、選んでいる札の所へ戻る
         renderList();
       };
       // ---- スマホ幅の一覧（引き出し）。状態は持たず、開いているかは class から読む ----

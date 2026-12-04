@@ -234,3 +234,118 @@ describe('loom_core: 左の木の行（treeRows）— タスクを出さない�
     expect(shape(L.treeRows({ showClosed: true, showTasks: false }))).toEqual(['P-0001:0', 'P-0002:1', 'P-0010:0']);
   });
 });
+
+/**
+ * 絞り込み（cardFilter・filterRows）— T-1380。
+ * 画面の左の一覧を、状態と語で狭める。木では、当たった札と「その上の札」だけを残す。
+ */
+describe('loom_core: 絞り込み', () => {
+  type FRow = Row & { hit: boolean; hits: number };
+  const titled = (id: string, status: string, title: string) => {
+    const c = card(id, status);
+    c.meta.title = title;
+    return c;
+  };
+  const idsOf = (list: { meta: { id: string } }[]) => list.map((n) => n.meta.id);
+  const fshape = (rows: FRow[]) => rows.map((r) => `${r.id}:${r.depth}${r.hit ? '*' : ''}`);
+  /** 見本の板の木を、条件で狭める（* が当たり） */
+  const filtered = (cond: object, opts = { showClosed: false, showTasks: true }, collapsed?: Set<string>) => {
+    const L = C.lineage(sampleBoard());
+    const hit = C.cardFilter(cond);
+    return C.filterRows(L.treeRows(opts), (r: Row) => hit(L.byId(r.id)), collapsed) as { rows: FRow[]; total: number };
+  };
+
+  it('状態: 選んだ状態のタスクだけが当たる。プロジェクトは当たらない', () => {
+    expect(idsOf(sampleBoard().filter(C.cardFilter({ statuses: ['review', 'blocked'] })))).toEqual([
+      'T-0004',
+      'T-0008',
+    ]);
+    expect(idsOf(sampleBoard().filter(C.cardFilter({ statuses: ['live'] })))).toEqual([]);
+  });
+
+  it('条件が空なら、すべての札が当たる', () => {
+    expect(sampleBoard().filter(C.cardFilter({})).length).toBe(12);
+    expect(sampleBoard().filter(C.cardFilter({ statuses: [], q: '  ' })).length).toBe(12);
+  });
+
+  it('知らない状態のタスクは、画面の表示と同じく下書きとして扱う', () => {
+    const odd = card('T-0040', 'someday');
+    expect(C.statusKey(odd)).toBe('inbox');
+    expect(C.statusDef(odd)).toBe(C.T_STATUS.inbox);
+    expect(C.cardFilter({ statuses: ['inbox'] })(odd)).toBe(true);
+  });
+
+  it('語: 題と id を探す。全角と半角・大文字と小文字は同じに扱い、空白で区切ると全部を含む札だけが当たる', () => {
+    const list = [
+      titled('T-0050', 'todo', 'Loom のフィルタ機能'),
+      titled('T-0051', 'todo', 'ＬＯＯＭ の記法'),
+      titled('P-0052', 'live', 'フィルタの設計'),
+    ];
+    const ids = (cond: object) => idsOf(list.filter(C.cardFilter(cond)));
+    expect(ids({ q: 'loom' })).toEqual(['T-0050', 'T-0051']);
+    expect(ids({ q: 'フィルタ' })).toEqual(['T-0050', 'P-0052']);
+    expect(ids({ q: 'ﾌｨﾙﾀ' })).toEqual(['T-0050', 'P-0052']); // 半角カナ
+    expect(ids({ q: 'loom　フィルタ' })).toEqual(['T-0050']); // 全角の空白で区切る
+    expect(ids({ q: 't-0051' })).toEqual(['T-0051']);
+    expect(ids({ q: 'フィルタ', statuses: ['todo'] })).toEqual(['T-0050']);
+    expect(ids({ q: '無い語' })).toEqual([]);
+  });
+
+  it('木: 当たった札と、その上の札だけを残す（順と深さはそのまま）', () => {
+    const f = filtered({ statuses: ['review', 'blocked'] });
+    expect(fshape(f.rows)).toEqual(['P-0001:0', 'P-0002:1', 'T-0003:2', 'T-0004:3*', 'T-0007:1', 'T-0008:2*']);
+    expect(f.total).toBe(2);
+  });
+
+  it('木: 上の札は、下に在る当たりの数（hits）と、残った子の数（kids）を持つ', () => {
+    const f = filtered({ statuses: ['review', 'blocked', 'inbox'] }); // 当たりは T-0004・T-0008・T-0009
+    const by = (id: string) => f.rows.find((r) => r.id === id)!;
+    expect([by('P-0001').hits, by('P-0001').kids]).toEqual([3, 3]); // 子は P-0002・T-0007・T-0009
+    expect([by('P-0002').hits, by('P-0002').kids]).toEqual([1, 1]); // 子は T-0003（T-0006 は残らない）
+    expect([by('T-0004').hits, by('T-0004').kids]).toEqual([0, 0]); // 下の T-0005（作業中）は当たりでない
+  });
+
+  it('木: 当たりの下に当たりが在れば、両方が当たりとして残る', () => {
+    const f = filtered({ statuses: ['todo', 'doing'] });
+    expect(fshape(f.rows)).toEqual(['P-0001:0', 'P-0002:1', 'T-0003:2*', 'T-0004:3', 'T-0005:4*', 'T-0012:0*']);
+    expect(f.rows.find((r) => r.id === 'T-0003')!.hits).toBe(1);
+    expect(f.total).toBe(3);
+  });
+
+  it('木: 絞り込みの間の畳み。畳んだ行の下は出さないが、当たりの数は変わらない。残った子が無い行は畳まれない', () => {
+    const f = filtered({ statuses: ['review', 'blocked'] }, undefined, new Set(['P-0002', 'T-0008']));
+    expect(fshape(f.rows)).toEqual(['P-0001:0', 'P-0002:1', 'T-0007:1', 'T-0008:2*']);
+    expect(f.rows.map((r) => r.collapsed)).toEqual([false, true, false, false]);
+    expect(f.rows[1].hits).toBe(1);
+    expect(f.total).toBe(2);
+  });
+
+  it('木: 閉じたものも出しているときは、閉じた札も当たる', () => {
+    const f = filtered({ statuses: ['done'] }, { showClosed: true, showTasks: true });
+    expect(fshape(f.rows)).toEqual(['P-0001:0', 'P-0002:1', 'T-0006:2*', 'T-0007:1*', 'P-0010:0', 'T-0011:1*']);
+  });
+
+  it('木: 当たりが無ければ行は無い', () => {
+    const f = filtered({ q: '無い語' });
+    expect(f.rows).toEqual([]);
+    expect(f.total).toBe(0);
+  });
+
+  it('木: 継承した前任の子も、描かれた親の下に 1 度だけ残る', () => {
+    const board = [
+      card('P-0020', 'superseded'),
+      card('T-0021', 'review', 'P-0020'),
+      card('P-0022', 'live', '', { supersedes: 'P-0020' }),
+    ];
+    const L = C.lineage(board);
+    const hit = C.cardFilter({ statuses: ['review'] });
+    const f = C.filterRows(L.treeRows({ showClosed: false, showTasks: true }), (r: Row) => hit(L.byId(r.id))) as {
+      rows: FRow[];
+      total: number;
+    };
+    expect(f.total).toBe(1);
+    expect(f.rows.filter((r) => r.hit).map((r) => r.id)).toEqual(['T-0021']);
+    const t = f.rows.find((r) => r.id === 'T-0021')!;
+    expect(f.rows.map((r) => r.id)).toEqual([t.parent, 'T-0021']); // 上の札は、描かれた親の 1 枚だけ
+  });
+});

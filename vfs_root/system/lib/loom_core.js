@@ -673,6 +673,100 @@
   }
 
   // ============================================================
+  // 3.5 絞り込み（T-1380）。画面の左の一覧を狭める。どれも札の配列・行の配列だけを見る
+  // ============================================================
+  /** 状態の鍵。知らない値は statusDef と同じ側に寄せる（プロジェクトは live・タスクは inbox） */
+  var statusKey = function (n) {
+    var s = n.meta.status;
+    return isProject(n) ? (P_STATUS[s] ? s : 'live') : T_STATUS[s] ? s : 'inbox';
+  };
+  /** 語の比べ方: 全角と半角・大文字と小文字を同じに扱う */
+  var normText = function (s) {
+    s = String(s == null ? '' : s);
+    return (s.normalize ? s.normalize('NFKC') : s).toLowerCase();
+  };
+  /**
+   * 絞り込みの条件から「札 → 当たりか」の関数を作る。
+   *   statuses: タスクの状態の配列。空なら状態を問わない。1 つでも在れば、プロジェクトは当たらない
+   *   q:        題と id を探す語。空白で区切ると、全部を含む札だけが当たる
+   */
+  function cardFilter(cond) {
+    cond = cond || {};
+    var st = new Set(cond.statuses || []);
+    var words = normText(cond.q).split(/\s+/).filter(Boolean);
+    return function (n) {
+      if (!n) return false;
+      if (st.size && (isProject(n) || !st.has(statusKey(n)))) return false;
+      if (!words.length) return true;
+      var hay = normText(n.meta.id + ' ' + (n.meta.title || ''));
+      return words.every(function (w) {
+        return hay.indexOf(w) >= 0;
+      });
+    };
+  }
+  /**
+   * 木の行を、当たった行と「その上の行」だけに狭める。
+   *   rows:      lineage.treeRows() が全部開いて返した行（collapsed を渡さずに呼んだもの）
+   *   isHit:     行 → 当たりか
+   *   collapsed: 絞り込みの間だけ畳んでいる id の Set（無ければ全部開く）
+   * 返す: { rows, total }
+   *   rows の行は { id, depth, parent, kids, collapsed, hit, hits }
+   *     hit  … その行が当たりか（false は、下に当たりが在るので残した行）
+   *     hits … その行の下に在る当たりの数（自分は数えない）
+   *     kids … 残った子の数
+   *   total … 当たりの数（畳んで隠れているものも数える）
+   * 「上の行」は行の parent（描かれた親）を辿って決める。札の parent を辿り直さない（treeRows の注意書き）。
+   */
+  function filterRows(rows, isHit, collapsed) {
+    var info = new Map();
+    var list = (rows || []).map(function (r) {
+      var o = { row: r, hit: !!isHit(r), hits: 0, kids: 0, keep: false };
+      info.set(r.id, o);
+      return o;
+    });
+    var total = 0;
+    list.forEach(function (o) {
+      if (!o.hit) return;
+      total++;
+      o.keep = true;
+      var seen = new Set([o.row.id]);
+      var p = o.row.parent;
+      while (p != null && info.has(p) && !seen.has(p)) {
+        seen.add(p);
+        var a = info.get(p);
+        a.keep = true;
+        a.hits++;
+        p = a.row.parent;
+      }
+    });
+    list.forEach(function (o) {
+      if (o.keep && o.row.parent != null && info.has(o.row.parent)) info.get(o.row.parent).kids++;
+    });
+    var out = [];
+    var folded = new Set(); // 畳んだ行と、その下に在って出さなかった行
+    list.forEach(function (o) {
+      if (!o.keep) return;
+      var r = o.row;
+      if (r.parent != null && folded.has(r.parent)) {
+        folded.add(r.id);
+        return;
+      }
+      var isCol = o.kids > 0 && !!(collapsed && collapsed.has(r.id));
+      if (isCol) folded.add(r.id);
+      out.push({
+        id: r.id,
+        depth: r.depth,
+        parent: r.parent,
+        kids: o.kids,
+        collapsed: isCol,
+        hit: o.hit,
+        hits: o.hits,
+      });
+    });
+    return { rows: out, total: total };
+  }
+
+  // ============================================================
   // 4. 全景（板の健全さ。meta だけで数える）
   // ============================================================
   function censusOf(list) {
@@ -1117,6 +1211,10 @@
     dOf: dOf,
     byIdAsc: byIdAsc,
     lineage: lineage,
+    statusKey: statusKey,
+    normText: normText,
+    cardFilter: cardFilter,
+    filterRows: filterRows,
     censusOf: censusOf,
     newBody: newBody,
     nextId: nextId,
