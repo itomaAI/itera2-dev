@@ -647,6 +647,8 @@
       (get() || []).forEach(function (n) {
         if (seen.has(n.meta.id)) return;
         if (!showClosed && isClosed(n)) return;
+        // タスクを出さないとき、歩かなかったタスクは「辿り着けない札」ではない（ここで拾うと根に並ぶ）
+        if (!showTasks && !isProject(n)) return;
         (isProject(n) ? walkP : walkT)(n, 0, null);
       });
       return rows;

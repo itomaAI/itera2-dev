@@ -226,3 +226,11 @@ describe('loom_core: 左の木の行（treeRows）', () => {
     expect(shape(L.treeRows({ showClosed: true, showTasks: true }))).toEqual(['P-0030:0', 'T-0031:0', 'T-0032:1']);
   });
 });
+
+describe('loom_core: 左の木の行（treeRows）— タスクを出さないとき', () => {
+  it('プロジェクトだけが出る（歩かなかったタスクを、辿り着けない札として根に並べない）', () => {
+    const L = C.lineage(sampleBoard());
+    expect(shape(L.treeRows({ showClosed: false, showTasks: false }))).toEqual(['P-0001:0', 'P-0002:1']);
+    expect(shape(L.treeRows({ showClosed: true, showTasks: false }))).toEqual(['P-0001:0', 'P-0002:1', 'P-0010:0']);
+  });
+});
