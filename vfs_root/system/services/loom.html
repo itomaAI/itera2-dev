@@ -471,6 +471,10 @@
               } else {
                 if (f === 'report') sec = C.logSection(fresh);
                 sec = sec || C.logSection(fresh);
+                if (sec === C.CARRIED_SECTION) {
+                  fresh.reason = `## ${sec} は子から運ばれてきたものの置き場です（書くのは運ぶ処理だけ）`;
+                  return false;
+                }
                 if (!C.sectionRange(fresh.body, sec)) {
                   fresh.reason = `## ${sec} がありません（節は ${C.sectionNames(fresh.body).join(' / ')}）`;
                   return false;
@@ -672,7 +676,10 @@
           };
         };
 
-        /** 転記（上げる）。畳まない。子の総括をそのまま親の履歴へ載せ、自分に「どこまで渡したか」を書く */
+        /**
+         * 転記（上げる）。畳まない。子の総括をそのまま親へ載せ、自分に「どこまで渡したか」を書く。
+         * 親がプロジェクトなら、出来事の 1 行は親の履歴へ、総括の本文は親の ## 報告 へ（記法 v0.5 §2「報告」。T-1379）。
+         */
         const pushUpInner = async (id) => {
           await reconcile();
           const n = await ensureLoaded(byId(id));
@@ -683,13 +690,13 @@
           const name = C.recapName(n);
           if (!rs.length) return { ok: false, id, empty: true, reason: `まだ渡していない${name}がありません` };
           const s = C.stamp();
-          const block = [
-            `- ${s} 転記: ${n.meta.id}「${n.meta.title}」より（${rs[0].at} 以降の${name} ${rs.length} 件）`,
-          ]
-            .concat(rs.map((r) => `\n### ${name} ${r.at}（${n.meta.id}）\n${r.text}`))
-            .join('\n');
+          const line = `- ${s} 転記: ${n.meta.id}「${n.meta.title}」より（${rs[0].at} 以降の${name} ${rs.length} 件）`;
+          const blocks = rs.map((r) => `### ${name} ${r.at}（${n.meta.id}）\n${r.text}`);
           const a = await mutate(parent.meta.id, (f) => {
-            f.body = C.appendToSection(f.body, C.isProject(parent) ? '履歴' : '進捗', block);
+            // 親がタスクのとき（タスクは ## 報告 を持たない）は、これまでどおり進捗に続けて書く
+            f.body = C.isProject(parent)
+              ? C.appendCarried(f.body, '履歴', line, blocks)
+              : C.appendToSection(f.body, '進捗', [line].concat(blocks.map((b) => '\n' + b)).join('\n'));
             return true;
           });
           if (!a.ok) return a;
@@ -756,7 +763,8 @@
 
         /**
          * 親へ運んで done にする（＝利用者の「確認したので完了にする」）。**ちょうど一度だけ。**
-         * レポート本体は所属プロジェクトの履歴へ、上位タスクへは 1 行。
+         * 所属プロジェクトの履歴へ「完了:」の 1 行（＝運んだ証拠）、レポートと成果物はその ## 報告 へ（記法 v0.5 §2「報告」。T-1379）。
+         * 上位タスクへは 1 行。
          * 列の中で読み直してから「既に運ばれたか」を見るので、二度押しでも二重に載らない。
          */
         Ops.done = ({ id, force }) =>
@@ -785,12 +793,19 @@
               const last = rs.length ? rs[rs.length - 1] : null;
               const s = C.stamp();
               if (own) {
-                const block = [`- ${s} 完了: ${t.meta.id}「${t.meta.title}」${artifacts ? ' ／ 成果物あり' : ''}`]
-                  .concat(last ? [`\n### レポート ${last.at}（${t.meta.id}）\n${last.text}`] : [])
-                  .concat(artifacts ? [`\n**成果物**\n${artifacts}`] : [])
-                  .join('\n');
+                const line = `- ${s} 完了: ${t.meta.id}「${t.meta.title}」${artifacts ? ' ／ 成果物あり' : ''}`;
+                // 塊は 1 つ。見出しの末尾の id が、履歴の「完了: <id>」から本文を引く鍵になる。
+                // レポートが無く成果物だけのときは、成果物を見出しの下に置く（出どころの無い塊を作らない）
+                const blocks = last
+                  ? [
+                      `### レポート ${last.at}（${t.meta.id}）\n${last.text}` +
+                        (artifacts ? `\n\n**成果物**\n${artifacts}` : ''),
+                    ]
+                  : artifacts
+                    ? [`### 成果物 ${s}（${t.meta.id}）\n${artifacts}`]
+                    : [];
                 const a = await mutate(own.meta.id, (f) => {
-                  f.body = C.appendToSection(f.body, '履歴', block);
+                  f.body = C.appendCarried(f.body, '履歴', line, blocks);
                   return true;
                 });
                 if (!a.ok) return { ok: false, id, reason: '所属プロジェクトへ書けませんでした: ' + a.reason };
@@ -1049,7 +1064,7 @@ Attributes:
   - regex (optional): "true" to treat query as a regular expression
   - case_sensitive (optional): "true" to match case
   - status / kind / under (optional): Same filters as loom_list
-  - section (optional): Only inside this section (e.g. "進捗", "履歴")
+  - section (optional): Only inside this section (e.g. "進捗", "履歴", "報告")
   - limit (optional): Default 40 lines
 Returns: "id Lnn [section] (status) line". nn is the line number in the file (usable as start/end of read).
          First come the numbers of matching lines, of matching cards and of cards searched.
@@ -1101,10 +1116,12 @@ Returns: "id Lnn [section] (status) line". nn is the line number in the file (us
           'loom_tree',
           'Show where a Loom card sits: ancestors to the root, owning project, predecessors/successor, children.',
           `<define_tag name="loom_tree">
-Shows where a card sits (ancestors up to the root, owning project, predecessors / successor, direct children). **Returns paths only, not contents.**
+Shows where a card sits (ancestors up to the root, owning project, predecessors / successor, direct children). **Returns paths and line ranges only, not contents.**
 Attributes:
   - id (required): Card id
 Returns: One line each: "id [status] title — path". Read the ancestors in this order before starting the card.
+         Ancestors, the card itself and its owning project also get the line range of each section (e.g. "履歴 124-349"),
+         so that read can take 意図 / 文脈 / 履歴 by range. 報告 holds what was carried from children, verbatim: find one by the id at the end of its heading.
 </define_tag>`,
           async (ctx) => {
             const { a } = attrsOf(ctx);
@@ -1112,20 +1129,33 @@ Returns: One line each: "id [status] title — path". Read the ancestors in this
             const n = byId(a.id);
             if (!n) return `[Error] ${a.id} は板にありません`;
             const row = (x, pre) => `${pre}${x.meta.id} [${x.meta.status || '?'}] ${x.meta.title || ''} — ${x.path}`;
+            // 節ごとの行の範囲（ファイルの行番号）。指すだけで、中身は返さない。読めていない札には付けない
+            const spans = async (x) => {
+              const c = await ensureLoaded(x);
+              if (!c || c.raw == null) return '';
+              const text = String(c.raw).replace(/\n+$/, '');
+              const ss = C.sectionSpans(text).map((s) => `${s.name} ${s.start + 1}-${s.end}`);
+              return ss.length ? `\n      節（行）: ${ss.join(' ・ ')}（全 ${text.split('\n').length} 行）` : '';
+            };
             const anc = L.ancestorsOf(n.meta.id);
             const own = L.owningProject(n);
             const preds = L.predecessors(n.meta.id);
             const succ = L.successorOf(n.meta.id);
             const kids = L.childrenOf(n.meta.id);
             const out = [];
-            out.push('祖先（根 → 親。着手前にこの順で意図・文脈・履歴を読む）:');
-            out.push(anc.length ? anc.map((x) => row(x, '  ')).join('\n') : '  （根。親は無い）');
-            out.push(row(n, '本人: '));
-            if (!C.isProject(n) && own)
+            out.push('祖先（根 → 親。着手前にこの順で意図・文脈・履歴を読む。報告は履歴の「完了:」の題で選ぶ）:');
+            if (!anc.length) out.push('  （根。親は無い）');
+            for (const x of anc) out.push(row(x, '  ') + (await spans(x)));
+            out.push(row(n, '本人: ') + (await spans(n)));
+            if (!C.isProject(n) && own) {
+              const viaSuccessor = own.meta.id !== (anc.filter(C.isProject).slice(-1)[0] || {}).meta?.id;
               out.push(
                 row(own, '所属プロジェクト: ') +
-                  (own.meta.id !== (anc.filter(C.isProject).slice(-1)[0] || {}).meta?.id ? '（継承の後継に着地）' : ''),
+                  (viaSuccessor ? '（継承の後継に着地）' : '') +
+                  // 祖先に居る札は、上で範囲を出してある
+                  (viaSuccessor ? await spans(own) : ''),
               );
+            }
             if (preds.length) out.push('前任:\n' + preds.map((x) => row(x, '  ')).join('\n'));
             if (succ) out.push(row(succ, '後継: '));
             out.push(`子 ${kids.length} 枚${kids.length ? ':' : ''}`);
@@ -1190,6 +1220,7 @@ Appends to a section of a card. **The daemon stamps the current time (JST).** Af
 Attributes:
   - id (required)
   - section (optional): Default "進捗" for a task, "履歴" for a project. Others: "確認事項", "追加要望", "計画", "成果物", ...
+                        "報告" is refused (it is written only when a child is carried).
   - form (optional):
       "entry" (default) … \`- <datetime> <who>: <body>\`
       "report"      … the body under a heading: \`### レポート <datetime>\` (task → 進捗) / \`### 総括 <datetime>\` (project → 履歴)
