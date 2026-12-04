@@ -666,90 +666,18 @@
         </button>`;
       }
 
-      /** 系譜。プロジェクトが主役で、タスクはその下にぶら下がる。 */
+      /**
+       * 系譜。プロジェクトが主役で、タスクはその下にぶら下がる。
+       * どの札を・どの順に・どの深さで出すかは核（lineage.treeRows）が決める。ここは行を描くだけ。
+       */
       function renderTree(el) {
-        const out = [];
-        const seen = new Set();
-        /**
-         * 描かないが「辿り着いた」ことにする。
-         * ★ ここを怠ると、末尾の救済ループが**畳んだ枝の子を孤児とみなして根として描き直す**。
-         *   畳んでも消えず、むしろ増える —— Handoff が一度直した穴で、移植のときに戻してしまった
-         *   （2026-08-23 / T-0003。「描いた」と「辿り着いた」は違う）。
-         */
-        const coverAll = (n) => {
-          for (const c of childrenOf(n.meta.id)) {
-            if (seen.has(c.meta.id)) continue;
-            seen.add(c.meta.id);
-            coverAll(c);
-          }
-        };
-        /**
-         * 開いた子孫を持つか。
-         * ★ 閉じた札を打ち切ると、その下の「開いた子」ごと画面から消える。
-         *   実データで T-0156(todo) と T-0158(blocked) が、閉じた親 T-0134 の下で消えていた
-         *   （2026-08-23 / T-0011）。経路は残す。
-         */
-        const hasOpenDesc = (n) => childrenOf(n.meta.id).some((c) => !isClosed(c) || hasOpenDesc(c));
-        /**
-         * タスクを深さの上限なく辿る。
-         * ★ 以前はここが「直下のタスク＋その子 1 段」の手書きで、再帰していなかった。
-         *   Handoff から移した実データは 5 段あり、4 段目以降が黙って出なかった（同 T-0011）。
-         *   救済ループ（下）はプロジェクトしか拾わないので、落ちても気づけない。
-         */
-        const walkT = (t, depth) => {
-          if (seen.has(t.meta.id)) return;
-          seen.add(t.meta.id);
-          if (!showClosed && isClosed(t) && !hasOpenDesc(t)) {
-            coverAll(t);
-            return;
-          }
-          // 分解されたタスクも畳めるようにする（プロジェクトと同じつまみ。2026-08-24 / T-0011）。
-          // ★ 畳んだら coverAll で子孫を「辿り着いた」ことにする —— T-0003 と同じ穴を空けないため。
-          const kidCount = childrenOf(t.meta.id).length;
-          const isCol = collapsed.has(t.meta.id);
-          const knob = kidCount
-            ? `<button onclick="toggleNode('${t.meta.id}')" class="shrink-0 w-4 pt-3 text-text-muted hover:text-primary transition">${isCol ? '▸' : '▾'}</button>`
+        const rows = LINEAGE.treeRows({ showClosed, showTasks, collapsed });
+        const out = rows.map((r) => {
+          const knob = r.kids
+            ? `<button onclick="toggleNode('${r.id}')" class="shrink-0 w-4 pt-3 text-text-muted hover:text-primary transition">${r.collapsed ? '▸' : '▾'}</button>`
             : '<span class="shrink-0 w-4"></span>';
-          out.push(
-            `<div id="row-${esc(t.meta.id)}" class="flex items-start gap-1" style="margin-left:${depth * 14}px">${knob}<div class="flex-1 min-w-0">${nodeCard(t, 0)}</div></div>`,
-          );
-          if (isCol) {
-            coverAll(t);
-            return;
-          }
-          for (const sub of childrenOf(t.meta.id)) walkT(sub, depth + 1);
-        };
-        const walkP = (p, depth) => {
-          if (seen.has(p.meta.id)) return;
-          seen.add(p.meta.id);
-          if (!showClosed && isClosed(p) && !hasOpenDesc(p)) {
-            coverAll(p);
-            return;
-          }
-          const kidCount = childrenOf(p.meta.id).length;
-          const isCol = collapsed.has(p.meta.id);
-          const knob = kidCount
-            ? `<button onclick="toggleNode('${p.meta.id}')" class="shrink-0 w-4 pt-3 text-text-muted hover:text-primary transition">${isCol ? '▸' : '▾'}</button>`
-            : '<span class="shrink-0 w-4"></span>';
-          out.push(
-            `<div id="row-${esc(p.meta.id)}" class="flex items-start gap-1" style="margin-left:${depth * 14}px">${knob}<div class="flex-1 min-w-0">${nodeCard(p, 0)}</div></div>`,
-          );
-          if (isCol) {
-            coverAll(p);
-            return;
-          }
-          for (const sp of subProjectsOf(p.meta.id)) walkP(sp, depth + 1);
-          if (showTasks) for (const t of tasksOf(p.meta.id)) walkT(t, depth + 1);
-        };
-        for (const r of projectRoots()) walkP(r, 0);
-        // 系譜から辿り着けないもの（親が壊れている等）は捨てずに出す。
-        // ★ 以前ここはプロジェクトしか拾わなかった。**親を失ったタスクは一度も描かれず**、
-        //   しかも救済ループが無いことに気づく手段も無かった（2026-08-24 / T-0013）。
-        for (const n of nodes) {
-          if (seen.has(n.meta.id)) continue;
-          if (!showClosed && isClosed(n)) continue;
-          (isProject(n) ? walkP : walkT)(n, 0);
-        }
+          return `<div id="row-${esc(r.id)}" class="flex items-start gap-1" style="margin-left:${r.depth * 14}px">${knob}<div class="flex-1 min-w-0">${nodeCard(byId(r.id), 0)}</div></div>`;
+        });
         el.innerHTML =
           out.join('') ||
           `<div class="text-center text-text-muted text-xs py-10 italic">プロジェクトがありません。「＋ プロジェクト」で始めてください。</div>`;
@@ -771,30 +699,14 @@
       const censusOf = (list) => LoomCore.censusOf(list);
 
       /**
-       * 全部開いた状態で描いて、それでも画面に出ない札を拾う。
+       * 全部開いた木に出ない札を拾う。
        * ★ これが空でないことは、それ自体が警告である（ファイルは在るのに画面に無い）。
        */
       function unreachable(list) {
         const target = list || nodes;
-        const saved = { nodes, showClosed, showTasks, selectedId, col: Array.from(collapsed) };
-        try {
-          nodes = target;
-          showClosed = true;
-          showTasks = true;
-          selectedId = null;
-          collapsed.clear();
-          const el = document.createElement('div');
-          renderTree(el);
-          const drawn = new Set(Array.from(el.querySelectorAll('[id^="row-"]')).map((r) => r.id.slice(4)));
-          return target.filter((n) => !drawn.has(n.meta.id));
-        } finally {
-          nodes = saved.nodes;
-          showClosed = saved.showClosed;
-          showTasks = saved.showTasks;
-          selectedId = saved.selectedId;
-          collapsed.clear();
-          for (const id of saved.col) collapsed.add(id);
-        }
+        const rows = LoomCore.lineage(target).treeRows({ showClosed: true, showTasks: true });
+        const drawn = new Set(rows.map((r) => r.id));
+        return target.filter((n) => !drawn.has(n.meta.id));
       }
 
       function renderCensus(el) {

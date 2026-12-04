@@ -564,7 +564,95 @@
       };
       return hit(owningProject(t)) || hit(byId(t.meta.parent));
     };
+    /**
+     * 系譜を上から歩いて、左の木に出す行を順に返す（画面はこれを描くだけ）。
+     *   opts: { showClosed, showTasks, collapsed }  collapsed は畳んでいる id の Set（無ければ全部開く）
+     *   行:   { id, depth, parent, kids, collapsed } parent は「その行が描かれた親」の id（根は null）
+     *
+     * ★ parent は meta.parent とは限らない。継承では、前任の子は前任と後継の両方の childrenOf に入り、
+     *   **先に歩いた側**の下に描かれる。「どこに描かれるか」を決めるのはこの歩き方だけなので、
+     *   絞り込み（filterRows）は親の鎖を別に辿らず、ここが返した parent を使う。
+     *
+     * 旧 system/apps/loom.html の renderTree から移した（歩き方は変えていない）。そこに在った注意書き:
+     * - 描かないが「辿り着いた」ことにする（coverAll）。怠ると、末尾の救済の輪が畳んだ枝の子を
+     *   孤児とみなして根として描き直す（2026-08-23 / T-0003。「描いた」と「辿り着いた」は違う）
+     * - 閉じた札でも、開いた子孫が居れば経路として残す（hasOpenDesc。2026-08-23 / T-0011）
+     * - タスクは深さの上限なく辿る（同 T-0011。以前は「直下＋その子 1 段」の手書きで、4 段目以降が黙って出なかった）
+     * - 系譜から辿り着けない札（親が壊れている等）は捨てずに根として出す。タスクも拾う（2026-08-24 / T-0013）
+     */
+    var treeRows = function (opts) {
+      opts = opts || {};
+      var showClosed = !!opts.showClosed;
+      var showTasks = opts.showTasks !== false;
+      var col = opts.collapsed || null;
+      var rows = [];
+      var seen = new Set();
+      // 1 度の歩きの間、子の並びを写しておく（childrenOf は呼ぶたびに全部の札を見る）
+      var kidsCache = new Map();
+      var kids = function (id) {
+        if (!kidsCache.has(id)) kidsCache.set(id, childrenOf(id));
+        return kidsCache.get(id);
+      };
+      var coverAll = function (n) {
+        kids(n.meta.id).forEach(function (c) {
+          if (seen.has(c.meta.id)) return;
+          seen.add(c.meta.id);
+          coverAll(c);
+        });
+      };
+      // 開いた子孫を持つか。答えは歩きの間変わらないので写しておく。数えている途中の札は「無い」とする（親の輪で止まらない）
+      var openDesc = new Map();
+      var hasOpenDesc = function (n) {
+        var id = n.meta.id;
+        if (openDesc.has(id)) return openDesc.get(id);
+        openDesc.set(id, false);
+        var v = kids(id).some(function (c) {
+          return !isClosed(c) || hasOpenDesc(c);
+        });
+        openDesc.set(id, v);
+        return v;
+      };
+      // 行を置く。畳んでいれば true（その下は描かない）
+      var put = function (n, depth, parent) {
+        var isCol = !!(col && col.has(n.meta.id));
+        rows.push({ id: n.meta.id, depth: depth, parent: parent, kids: kids(n.meta.id).length, collapsed: isCol });
+        return isCol;
+      };
+      var walkT = function (t, depth, parent) {
+        if (seen.has(t.meta.id)) return;
+        seen.add(t.meta.id);
+        if (!showClosed && isClosed(t) && !hasOpenDesc(t)) return coverAll(t);
+        if (put(t, depth, parent)) return coverAll(t);
+        kids(t.meta.id).forEach(function (sub) {
+          walkT(sub, depth + 1, t.meta.id);
+        });
+      };
+      var walkP = function (p, depth, parent) {
+        if (seen.has(p.meta.id)) return;
+        seen.add(p.meta.id);
+        if (!showClosed && isClosed(p) && !hasOpenDesc(p)) return coverAll(p);
+        if (put(p, depth, parent)) return coverAll(p);
+        var ks = kids(p.meta.id);
+        ks.filter(isProject).forEach(function (sp) {
+          walkP(sp, depth + 1, p.meta.id);
+        });
+        if (showTasks)
+          ks.forEach(function (t) {
+            if (!isProject(t)) walkT(t, depth + 1, p.meta.id);
+          });
+      };
+      projectRoots().forEach(function (r) {
+        walkP(r, 0, null);
+      });
+      (get() || []).forEach(function (n) {
+        if (seen.has(n.meta.id)) return;
+        if (!showClosed && isClosed(n)) return;
+        (isProject(n) ? walkP : walkT)(n, 0, null);
+      });
+      return rows;
+    };
     return {
+      treeRows: treeRows,
       byId: byId,
       directChildren: directChildren,
       predecessors: predecessors,
