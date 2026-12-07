@@ -211,11 +211,15 @@ describe('TreeView: 新規ノードの追加（ATTACH）', () => {
     document.body.innerHTML = '';
   });
 
-  /** 親ディレクトリを1つ描いてから、その中へ ATTACH する */
+  /**
+   * 親ディレクトリを1つ描いて開いてから、その中へ ATTACH する。
+   * 閉じたフォルダの中には行を作らない（開くときに 1 段を訊く・T-1387）ので、先に開く。
+   */
   function attachInto(parent: any, child: any) {
     const { view, src } = makeView();
     src.set([parent]);
     view.render();
+    row(parent.path).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     src.provide(() => []);
     view.applyMutations([
       {
