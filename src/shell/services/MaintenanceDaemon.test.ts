@@ -35,7 +35,7 @@ describe('MaintenanceDaemon: 自動起動', () => {
     await registry.loadAll();
 
     const spawn = vi.fn(async () => 'ok');
-    const daemon = new MaintenanceDaemon({ spawn } as any, {} as any, vfs, {} as any, registry);
+    const daemon = new MaintenanceDaemon({ spawn } as any, {} as any, registry);
     await (daemon as any)._startInitialDaemons();
 
     const spawned = spawn.mock.calls.map((c: any[]) => c[1].pid).sort();
@@ -62,7 +62,7 @@ describe('MaintenanceDaemon: 自動起動', () => {
       return 'ok';
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const daemon = new MaintenanceDaemon({ spawn } as any, {} as any, vfs, {} as any, registry);
+    const daemon = new MaintenanceDaemon({ spawn } as any, {} as any, registry);
     await (daemon as any)._startInitialDaemons();
     const warned = warn.mock.calls.map((c: any[]) => String(c[0]));
     warn.mockRestore();
@@ -71,5 +71,17 @@ describe('MaintenanceDaemon: 自動起動', () => {
     expect(spawn.mock.calls.map((c: any[]) => c[1].pid)).toEqual(['a', 'broken', 'c']);
     // 失敗はどの 1 本かが分かる形で残す
     expect(warned.some((w) => w.includes('"broken"'))).toBe(true);
+  });
+});
+
+describe('MaintenanceDaemon: 日ごとの保守', () => {
+  it('古いログを掃除する（7 日）。索引の控えは書かない ＝ VFS も索引も受け取らない（T-1390）', async () => {
+    const purgeOldLogs = vi.fn(async () => 0);
+    const daemon = new MaintenanceDaemon({ spawn: vi.fn() } as any, { purgeOldLogs } as any, {} as any);
+    // 構築の引数は 3 つ（プロセス・ログ・登録簿）。VFS と索引を渡す口が無いので、控えを書く道が無い
+    expect(MaintenanceDaemon.length).toBe(3);
+    await (daemon as any)._performDailyMaintenance();
+    expect(purgeOldLogs).toHaveBeenCalledTimes(1);
+    expect(purgeOldLogs).toHaveBeenCalledWith(7);
   });
 });
