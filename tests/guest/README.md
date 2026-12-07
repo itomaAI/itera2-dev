@@ -33,6 +33,7 @@
 - `localBridgeConflict.test.ts` … 3-way マージの「両方が動いた」分岐（T-0013）
 - `localBridgeRelease.test.ts` … スタブへ戻す操作（ホスト側の一致を確かめてから消す）
 - `localBridgeVanished.test.ts` … リモートから消えたときの扱い
+- `localBridgeNodeLimit.test.ts` … VFS のノードの数の上限（T-0830）。入り切らない巡回で何も作らない・知らせは 1 回・作れなかった物を削除の分岐へ流さない（調停そのものを取り出して回す）
 - `test_bridge_server.py` … long-poll と版（rev）の表現
 - `test_bridge_server_token.py` … 接続用トークン（`serve --require-token`）。関門・CORS・トークンのファイル・CLI。後半は本物のサーバーと CLI を別プロセスで起こす（設定の置き場は一時ディレクトリ・港はその場で取る）
 - `localBridgeToken.test.ts` … トークンを送る側（デーモンの道 1 つ・401 の扱い、設定アプリの確かめと保存、ホーム）
