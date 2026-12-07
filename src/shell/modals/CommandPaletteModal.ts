@@ -7,7 +7,7 @@ import type { VfsService } from '../../core/vfs/VfsService';
 import type { AppRegistry } from '../../core/sys/AppRegistry';
 import type { UriRouter } from '../core/UriRouter';
 import { USER_MOVER } from '../windowing/processGate';
-import type { Principal, VfsStat } from '../../core/vfs/types';
+import type { Principal } from '../../core/vfs/types';
 import { LABEL_KICKER } from '../styles/typography';
 import { t, escapeHtml } from '../../i18n/i18n';
 import { bindText } from '../../i18n/staticTexts';
@@ -311,10 +311,8 @@ export class CommandPaletteModal {
     });
 
     // 3. Files
-    const files = this.vfs.listFiles(this.getActivePrincipal(), {
-      recursive: true,
-      detail: true,
-    }) as VfsStat[];
+    // 1 打鍵ごとに全部を列挙するので、flags・acl の写しを作らない軽い形で（T-1389。出る物・並びは listFiles と同じ）
+    const files = this.vfs.listEntries(this.getActivePrincipal(), { recursive: true });
     files.forEach((stat) => {
       if (stat.kind === 'directory') return; // ファイルのみ検索
       const score = scoreMatch(stat.name + ' ' + stat.path, queryTerms);

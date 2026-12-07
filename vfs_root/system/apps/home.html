@@ -1067,21 +1067,30 @@
                 })
                 .join('')
             : `<div class="text-text-muted text-xs italic px-1">${esc(empty)}</div>`;
-        // 最近のメモ: 利用者の領域（USER_HOME）の下の .md を更新順に（ノートアプリが一覧にする範囲と同じ）。
-        // 板の札（LOOM_DIR）も .md だが、板はこの画面の別の枠に出ているので、ここには混ぜない
-        const isNotePath = (p) => p.endsWith('.md') && !p.startsWith(`${LOOM_DIR}/`) && !p.split('/').includes('.git');
+        // 最近のメモ: 利用者の領域（USER_HOME）の下の .md を更新の新しい順に 6 件（ノートアプリが一覧にする範囲と同じ）。
+        // 絞り・並び・切り取りはホストがする（T-1389）。板の札（LOOM_DIR）も .md だが、板はこの画面の別の枠に出ているので、
+        // ここには混ぜない。名前が . で始まるファイル・フォルダの中は出ない（ignoreHidden）。.MD も当たる。
+        const NOTE_LIST = {
+          recursive: true,
+          detail: true,
+          ignoreHidden: true,
+          name: '*.md',
+          exclude: [LOOM_DIR],
+          orderBy: 'updatedAt',
+          limit: 6,
+        };
+        // 変更の知らせを見る所（下の vfs_mutation）も、列挙と同じ条件で
+        const isNotePath = (p) =>
+          /\.md$/i.test(p) &&
+          p !== LOOM_DIR &&
+          !p.startsWith(`${LOOM_DIR}/`) &&
+          !p.split('/').some((s) => s.startsWith('.'));
         const renderNotes = async () => {
           let notes = [];
           try {
             if (await MetaOS.fs.exists(USER_HOME)) {
-              const files = await MetaOS.fs.list(USER_HOME, { recursive: true, detail: true });
-              notes = files
-                .filter((it) => it && it.kind !== 'directory')
-                .map((it) => ({ path: resolvePath(it, USER_HOME), at: (it && it.updatedAt) || 0 }))
-                .filter((x) => isNotePath(x.path))
-                .sort((a, b) => b.at - a.at)
-                .slice(0, 6)
-                .map((x) => x.path);
+              const files = await MetaOS.fs.list(USER_HOME, NOTE_LIST);
+              notes = files.map((it) => resolvePath(it, USER_HOME));
             }
           } catch (e) {}
           DOM('widget-notes').innerHTML = fileRows(notes, 'note', 'No notes yet', USER_HOME);
