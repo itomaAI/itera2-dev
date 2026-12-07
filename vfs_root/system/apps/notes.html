@@ -327,16 +327,10 @@
 
       async function loadList() {
         try {
-          // V2: MetaOS.fs.list
-          const files = await MetaOS.fs.list('data', { recursive: true });
+          // .md の絞りはホストがする（T-1389）。名前が . で始まる物の中は出ない（ignoreHidden）。.MD も当たる
+          const files = await MetaOS.fs.list('data', { recursive: true, ignoreHidden: true, name: '*.md' });
           if (Array.isArray(files)) {
-            allFiles = files
-              .filter((f) => {
-                const pathStr = typeof f === 'object' ? f.path : f;
-                return pathStr.endsWith('.md') && !pathStr.includes('.git');
-              })
-              .map((f) => (typeof f === 'object' ? f.path : f))
-              .sort();
+            allFiles = files.map((f) => (typeof f === 'object' ? f.path : f)).sort();
           } else {
             allFiles = [];
           }
@@ -766,18 +760,27 @@
 
       if (window.MetaOS && MetaOS.system.on) {
         // 他のアプリからのOSレベルのイベントを購読
+        // 続けて来た知らせは 1 回の読み直しにまとめる（最後の知らせから 300 ms。T-1389）。
+        // まとめた間に来た知らせのうち、パスごとに最後の種類を覚えておき、読み直した後で開いている物を見る
+        const touched = new Map();
+        const reloadD = debounce(() => {
+          const seen = new Map(touched);
+          touched.clear();
+          loadList().then(() => {
+            if (currentPath && seen.has(currentPath)) {
+              // ファイルが削除(DETACH)された場合は何もしない（あるいはホームに戻る等）
+              if (seen.get(currentPath) === 'DETACH') {
+                // Optional: handle deletion if needed
+              } else if (currentMode !== 'edit') {
+                openNote(currentPath);
+              }
+            }
+          });
+        }, 300);
         MetaOS.system.on('vfs_mutation', (mutation) => {
           if (mutation.path.startsWith('data/notes') || mutation.path.startsWith('data/')) {
-            loadList().then(() => {
-              if (currentPath && mutation.path === currentPath) {
-                // ファイルが削除(DETACH)された場合は何もしない（あるいはホームに戻る等）
-                if (mutation.type === 'DETACH') {
-                  // Optional: handle deletion if needed
-                } else if (currentMode !== 'edit') {
-                  openNote(currentPath);
-                }
-              }
-            });
+            touched.set(mutation.path, mutation.type);
+            reloadD();
           }
         });
 
