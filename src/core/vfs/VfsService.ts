@@ -313,7 +313,7 @@ export class VfsService {
   /** ファイルを指したときも絞り込みは掛かる: 名前が当たらない・除く部分木の中なら返さない（limit は 1 以上なので切らない） */
   private _listFileRootPasses(file: VfsNode, path: string, filter: ListFilter): boolean {
     if (filter.exclude && isExcluded(path, filter.exclude)) return false;
-    if (filter.names && !filter.names.some((re) => re.test(file.name))) return false;
+    if (filter.names && !filter.names.some((m) => m.test(file.name))) return false;
     return true;
   }
 

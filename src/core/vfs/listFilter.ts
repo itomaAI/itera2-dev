@@ -9,9 +9,14 @@
 
 import { VfsError } from './VfsError';
 
+/** ファイル名の模様 1 つ。test(name) が「当たる」を返す（RegExp と同じ口。中は正規表現の後戻りを持たない） */
+export interface NameMatcher {
+  test(name: string): boolean;
+}
+
 export interface ListFilter {
   /** ファイル名の模様（どれかに当たれば返す）。null なら絞らない */
-  names: RegExp[] | null;
+  names: NameMatcher[] | null;
   /** 歩かない部分木（正規化した VFS のパス）。null なら無し */
   exclude: Set<string> | null;
   orderBy: 'path' | 'updatedAt';
@@ -19,16 +24,54 @@ export interface ListFilter {
   limit: number | null;
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * 模様 → 正規表現。`*` だけが特別（0 字以上の任意の字）で、ほかは字のとおり。名前の全体に当てる。
+ * 模様 → 照合。`*` だけが特別（0 字以上の任意の字）で、ほかは字のとおり。名前の全体に当てる。
  * 大文字と小文字は区別しない（Unicode の単純な大小の畳み込み。`u` と `i`）。
+ *
+ * `^p0.*p1.*p2$` の正規表現にはしない（ゲストから来る模様で後戻りが膨らみ、`*` 5 つ・200 字で 20 秒を超えた）。
+ * `*` で割った部分（字のとおり）を順に当てる: 頭の部分は名前の頭に（sticky）、間の部分は前の終わりより後ろで
+ * いちばん左の出現を（`*` だけの模様では、左から貪欲に取って正しい）、最後の部分は名前の末尾に、間の終わり以降で。
+ * 部分ごとの照合は `*` を持たない正規表現（`iu`）なので、畳み込みは前と同じで、後戻りで膨らまない。
+ * 一致の終わりは正規表現の結果（index＋長さ）から取る（畳み込みで UTF-16 の長さが変わると仮定しない）。
  */
-export function namePattern(glob: string): RegExp {
-  const body = glob
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${body}$`, 'isu');
+export function namePattern(glob: string): NameMatcher {
+  const parts = glob.split('*');
+  if (parts.length === 1) {
+    const whole = new RegExp(`^(?:${escapeRe(glob)})$`, 'iu');
+    return { test: (name) => whole.test(name) };
+  }
+  const headPart = parts[0];
+  const tailPart = parts[parts.length - 1];
+  const head = headPart === '' ? null : new RegExp(escapeRe(headPart), 'iuy');
+  const mids = parts
+    .slice(1, -1)
+    .filter((p) => p !== '')
+    .map((p) => new RegExp(escapeRe(p), 'iug'));
+  const tail = tailPart === '' ? null : new RegExp(`(?:${escapeRe(tailPart)})$`, 'iug');
+  return {
+    test(name: string): boolean {
+      let pos = 0;
+      if (head) {
+        head.lastIndex = 0;
+        const m = head.exec(name);
+        if (!m) return false;
+        pos = m.index + m[0].length;
+      }
+      for (const mid of mids) {
+        mid.lastIndex = pos;
+        const m = mid.exec(name);
+        if (!m) return false;
+        pos = m.index + m[0].length;
+      }
+      if (tail) {
+        tail.lastIndex = pos;
+        if (!tail.exec(name)) return false;
+      }
+      return true;
+    },
+  };
 }
 
 function stringList(key: string, v: unknown): string[] {
