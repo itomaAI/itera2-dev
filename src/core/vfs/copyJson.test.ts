@@ -3,7 +3,7 @@
  * copyJson は JSON.parse(JSON.stringify(v)) と同じ物を返す（T-1389）
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { copyJson } from './copyJson';
 
 const viaJson = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -69,5 +69,18 @@ describe('copyJson', () => {
     out.owner.id = 'b';
     out.rules[0].permissions.push('write');
     expect(src).toEqual({ owner: { id: 'a' }, rules: [{ permissions: ['read'] }] });
+  });
+  it('flags・acl の形（値が undefined の鍵を含む）は JSON の往復に落とさない（速い道のまま。T-1389 で生き残った改変 M22）', () => {
+    const spy = vi.spyOn(JSON, 'stringify');
+    try {
+      copyJson({ isSystem: false, isTrashed: false, isHidden: undefined });
+      copyJson({
+        owner: { type: 'user', id: 'u' },
+        rules: [{ principal: { type: 'any', id: '*' }, permissions: ['read'] }],
+      });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
