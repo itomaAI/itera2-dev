@@ -473,6 +473,9 @@ export class SystemBootstrapper {
     desktop.panels.explorer.setRootIcons(
       rootIconsFor(configManager.paths().agent.home, configManager.get('appearance')?.rootIcons),
     );
+    // 木を描くのは、並びと記号を渡したこの後の 1 回だけ（T-1387）。
+    // 以前は Explorer が構築のときに既定の並び・記号で描き、ここで記号（✨）が足されてもう一度全部描いていた
+    desktop.panels.explorer.start();
     configManager.onUpdate((config) => {
       if (desktop.panels.chat.setHiddenEventTypes(config.preferences?.hiddenEventTypes)) {
         desktop.panels.chat.renderHistory(history.get());

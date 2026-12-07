@@ -42,6 +42,14 @@ export class Explorer {
   private els: Record<string, HTMLElement | null> = {};
   private currentUploadTarget: string = '';
 
+  /**
+   * 木を描き始めたか（T-1387）。
+   * 構築のときには描かない。並び（sortWeight）と記号（rootIcons）は設定が読めてから渡されるので、
+   * 構築で既定のまま描くと、渡されたところでもう一度全部描くことになる（起動の間に 2 回描いていた）。
+   * 描き始めるのは start() から。それまでの差分は当てない（start() がその時の VFS を描く）。
+   */
+  private started = false;
+
   constructor(
     vfs: VfsService,
     eventBus: VfsEventBus,
@@ -67,7 +75,17 @@ export class Explorer {
     this._initResizer();
   }
 
-  /** パネルの木で指定パスを見える状態にし、選択する（無ければ false） */
+  /**
+   * 木を描き始める（1 回だけ）。起動の配線が、並びと記号を渡し終えたところで呼ぶ。
+   * 2 回目以降は何もしない（描き直しは、並び・記号が変わったときと差分が決める）。
+   */
+  public start(): void {
+    if (this.started) return;
+    this.started = true;
+    this.treeView.render();
+  }
+
+  /** パネルの木で指定パスを見える状態にし、選択する（無ければ false。描き始める前も false） */
   public reveal(path: string): boolean {
     return this.treeView.reveal(path);
   }
@@ -79,13 +97,13 @@ export class Explorer {
    */
   public setSortWeights(weights?: Record<string, number> | null): void {
     if (!this.treeView.setSortWeights(weights)) return;
-    this.treeView.render();
+    if (this.started) this.treeView.render();
   }
 
   /** 最上位の記号の上書き（appearance.json の rootIcons）。並びと同じく、変わったときだけ描き直す。 */
   public setRootIcons(icons?: Record<string, string> | null): void {
     if (!this.treeView.setRootIcons(icons)) return;
-    this.treeView.render();
+    if (this.started) this.treeView.render();
   }
 
   on(event: string, callback: Function): void {
@@ -99,9 +117,9 @@ export class Explorer {
   }
 
   private _bindVFS(): void {
-    this.treeView.render();
-
+    // 最初の描画は start() から（構築では描かない）
     this.eventBus.subscribe((mutations) => {
+      if (!this.started) return;
       // 全部描き直すかは TreeView が決め、描き直すときは自分で 1 段ずつ訊く
       this.treeView.applyMutations(mutations);
     });
