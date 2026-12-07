@@ -66,6 +66,16 @@ export function nodeLevel(nodes: NodeCounts | null): StorageLevel {
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
 
+/**
+ * 帯の文字の数は短く（1 万以上は 150.2k・200k）。帯は左の欄の幅（約 230px）に 1 行で収める。正確な数はツールチップに。
+ */
+export function compactCount(n: number): string {
+  const r = Math.round(n);
+  if (r < 10_000) return r.toLocaleString('en-US');
+  if (r < 1_000_000) return `${(r / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${(r / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+}
+
 /** 帯の文字・ツールチップ・段・幅を決める（DOM に触らない） */
 export function storageView(usage: unknown): StorageView {
   const u = (usage && typeof usage === 'object' ? usage : {}) as Record<string, unknown>;
@@ -88,7 +98,8 @@ export function storageView(usage: unknown): StorageView {
   let text = `${usedMB} / ${maxMB} MB`;
   let barPercent = percent;
   if (showNodes && nodes) {
-    text += ` · ${fmt(nodes.used)} / ${fmt(nodes.max)} files`;
+    // 数を足すときは、MB の上限の小数を落として 1 行に収める（4096.0 → 4096）
+    text = `${usedMB} / ${Math.round(max / 1024 / 1024)} MB · ${compactCount(nodes.used)} / ${compactCount(nodes.max)} files`;
     barPercent = Math.max(percent, Math.min(100, (nodes.used / nodes.max) * 100));
   }
   const tooltip = nodes

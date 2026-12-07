@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   NodeLineNotifier,
+  compactCount,
   byteLevel,
   crossingMessage,
   nodeLevel,
@@ -68,9 +69,20 @@ describe('文字・幅・ツールチップ', () => {
   });
   it('警告以上で数も文字に出し、幅は大きいほう', () => {
     const v = storageView(usage(1024, { used: 150_000, warn: 100_000, max: 200_000 }));
-    expect(v.text).toBe('1024.0 / 4096.0 MB · 150,000 / 200,000 files');
+    expect(v.text).toBe('1024.0 / 4096 MB · 150k / 200k files');
     expect(v.barPercent).toBe(75);
     expect(v.level).toBe('warn');
+  });
+  it('帯の数は短く（正確な数はツールチップ）。最も長い形でも 1 行に収まる長さ', () => {
+    expect(compactCount(9_999)).toBe('9,999');
+    expect(compactCount(100_000)).toBe('100k');
+    expect(compactCount(150_234)).toBe('150.2k');
+    expect(compactCount(1_250_000)).toBe('1.25M');
+    expect(compactCount(5_000_000)).toBe('5M');
+    const v = storageView({ ...usage(4095.9, { used: 199_950, warn: 100_000, max: 200_000 }) });
+    expect(v.text).toBe('4095.9 / 4096 MB · 199.9k / 200k files');
+    expect(v.text.length).toBeLessThanOrEqual(38);
+    expect(v.tooltip).toContain('199,950');
   });
   it('nodes が無い・壊れているときは従来の表示で、投げない', () => {
     const broken: unknown[] = [
