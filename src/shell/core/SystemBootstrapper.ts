@@ -259,7 +259,7 @@ export class SystemBootstrapper {
     const themeService = new ThemeService(configManager, vfs);
     // UI の言語（appearance.locale）。英語はホストにあり、VFS の言語ファイルを上に重ねる（P-0046 / T-0545）
     const localeService = new LocaleService(configManager, vfs, eventBus, { layers: localeLayers });
-    const maintenanceDaemon = new MaintenanceDaemon(processManager, logger, vfs, nodeStore, appRegistry);
+    const maintenanceDaemon = new MaintenanceDaemon(processManager, logger, appRegistry);
 
     const desktop = new DesktopEnvironment(
       vfs,
