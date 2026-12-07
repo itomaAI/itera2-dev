@@ -8,6 +8,7 @@ import {
   type VfsNode,
   type VfsNodeMeta,
   type VfsStat,
+  type VfsListEntry,
   type ListOptions,
   type ReadOptions,
   type WriteOptions,
@@ -38,6 +39,8 @@ import { SetAclOp, SetAclRecursiveOp } from './operations/AclOps';
 import type { ProviderManager } from './ProviderManager';
 import { VFS_HARD_LIMITS } from '../../config/constants';
 import { VfsError, isVfsError } from './VfsError';
+import { copyJson } from './copyJson';
+import { parseListFilter, isExcluded, TopN, type ListFilter } from './listFilter';
 import { VfsHandle, actorOf, type Actor, type Who } from './VfsHandle';
 
 export class VfsService {
@@ -242,7 +245,59 @@ export class VfsService {
   }
 
   listFiles(principal: Principal, options: ListOptions & { path?: string } = {}): (string | VfsStat)[] {
-    const rootPath = this.pathResolver.normalizePath(options.path || '');
+    const filter = parseListFilter(options, (p) => this.pathResolver.normalizePath(p));
+    const root = this._listRoot(principal, options.path);
+    if (root.file) {
+      if (filter && !this._listFileRootPasses(root.file, root.path, filter)) return [];
+      return options.detail ? [this.stat(principal, root.path)] : [root.path];
+    }
+    if (options.detail) {
+      return this._listWalk(
+        principal,
+        root,
+        options,
+        filter,
+        (node, p) => this._listEntry(node, p),
+        (s) => s.path,
+      );
+    }
+    return this._listWalk(
+      principal,
+      root,
+      options,
+      filter,
+      (_node, p) => p,
+      (p) => p,
+    );
+  }
+
+  /**
+   * ホストの中の呼び手のための軽い列挙（T-1389）。ゲストには出さない（`fs:list` は listFiles）。
+   * 歩き方・隠し・権限・絞り込み・並び・ファイルを指したとき・無いパスは listFiles と同じで、1 件が VfsStat でなく
+   * 7 欄の VfsListEntry になる（flags・acl の写しを作らない）。`detail` は見ない。
+   */
+  listEntries(principal: Principal, options: Omit<ListOptions, 'detail'> & { path?: string } = {}): VfsListEntry[] {
+    const make = (node: VfsNode, path: string): VfsListEntry => ({
+      id: node.id,
+      path,
+      name: node.name,
+      kind: node.kind,
+      size: node.meta.size,
+      updatedAt: node.meta.updatedAt,
+      syncState: node.meta.syncState,
+    });
+    const filter = parseListFilter(options, (p) => this.pathResolver.normalizePath(p));
+    const root = this._listRoot(principal, options.path);
+    if (root.file) {
+      if (filter && !this._listFileRootPasses(root.file, root.path, filter)) return [];
+      return [make(root.file, root.path)];
+    }
+    return this._listWalk(principal, root, options, filter, make, (e) => e.path);
+  }
+
+  /** 列挙の根: 無ければ ENOENT、読めなければ EACCES。ファイルなら file にそのノード */
+  private _listRoot(principal: Principal, path?: string): { path: string; id: string | null; file?: VfsNode } {
+    const rootPath = this.pathResolver.normalizePath(path || '');
     const rootId = this.pathResolver.getIdByPath(rootPath);
 
     if (rootId === undefined) throw new VfsError('ENOENT', `Path not found: ${rootPath}`);
@@ -250,55 +305,112 @@ export class VfsService {
 
     if (rootId !== null) {
       const rootNode = this.nodeStore.getNode(rootId)!;
-      if (rootNode.kind === 'file') {
-        return options.detail ? [this.stat(principal, rootPath)] : [rootPath];
-      }
+      if (rootNode.kind === 'file') return { path: rootPath, id: rootId, file: rootNode };
     }
-
-    const resultIds: string[] = [];
-    const traverse = (parentId: string | null) => {
-      const children = this.nodeStore.getChildren(parentId);
-      for (const node of children) {
-        if (options.ignoreHidden && (node.flags.isHidden || node.name.startsWith('.'))) continue;
-        else if (!options.ignoreHidden && node.flags.isHidden) continue;
-
-        if (!this.auth.hasPermission(principal, node, 'read')) continue;
-        resultIds.push(node.id);
-        if (node.kind === 'directory' && options.recursive) traverse(node.id);
-      }
-    };
-    traverse(rootId);
-
-    return resultIds
-      .map((id) => {
-        const p = this.pathResolver.getPathById(id);
-        if (options.detail) {
-          const node = this.nodeStore.getNode(id)!;
-          return {
-            id: node.id,
-            path: p,
-            name: node.name,
-            kind: node.kind,
-            size: node.meta.size,
-            createdAt: node.meta.createdAt,
-            updatedAt: node.meta.updatedAt,
-            mimeType: node.meta.mimeType,
-            version: node.meta.version,
-            hash: node.meta.hash,
-            syncState: node.meta.syncState,
-            flags: JSON.parse(JSON.stringify(node.flags)),
-            acl: JSON.parse(JSON.stringify(node.acl)),
-          } as VfsStat;
-        }
-        return p;
-      })
-      .sort((a, b) => {
-        const strA = typeof a === 'string' ? a : (a as VfsStat).path;
-        const strB = typeof b === 'string' ? b : (b as VfsStat).path;
-        return strA.localeCompare(strB);
-      });
+    return { path: rootPath, id: rootId };
   }
 
+  /** ファイルを指したときも絞り込みは掛かる: 名前が当たらない・除く部分木の中なら返さない（limit は 1 以上なので切らない） */
+  private _listFileRootPasses(file: VfsNode, path: string, filter: ListFilter): boolean {
+    if (filter.exclude && isExcluded(path, filter.exclude)) return false;
+    if (filter.names && !filter.names.some((m) => m.test(file.name))) return false;
+    return true;
+  }
+
+  /**
+   * 根の下を歩いて 1 件ずつ make で作り、並べる。
+   *
+   * 歩きながらパスを作る（親のパス＋名前）。1 件ごとに根まで遡る getPathById は呼ばない（T-1389）。
+   * 根のパスは normalizePath した名前の並びで、getIdByPath がその名前で辿ったものなので getPathById(rootId) と同じ。
+   *
+   * 絞り込み（filter）が在るとき（T-1389 の B）:
+   *   name    … 当たらないファイルは作らない（権限も見ない）。フォルダは返さないが、recursive なら中は歩く
+   *   exclude … その部分木には降りない。根が除く部分木の中なら何も返さない
+   *   orderBy … 'updatedAt' は新しい順、同じ時刻はパスの順
+   *   limit   … 並べた後の先頭 n 件。n が小さければ n 件だけを持つ（TopN）。返す物だけを make で作る
+   */
+  private _listWalk<T>(
+    principal: Principal,
+    root: { path: string; id: string | null },
+    options: ListOptions,
+    filter: ListFilter | null,
+    make: (node: VfsNode, path: string) => T,
+    pathOf: (item: T) => string,
+  ): T[] {
+    const { recursive, ignoreHidden } = options;
+    // 並びは今までと同じ String#localeCompare（既定のロケール）。localeCompare は呼ぶたびに比べる規則を作り直すので、
+    // 同じ規則（引数なしの Intl.Collator）を 1 つ作って使い回す。Array#sort は安定で、入れる順（歩く順）も前と同じ。
+    const compare = new Intl.Collator().compare;
+
+    if (!filter) {
+      const items: T[] = [];
+      const walk = (parentId: string | null, parentPath: string) => {
+        for (const node of this.nodeStore.getChildren(parentId)) {
+          // isHidden は常に飛ばす。ignoreHidden は名前が '.' で始まる物も飛ばす（どちらも下は歩かない）
+          if (node.flags.isHidden) continue;
+          if (ignoreHidden && node.name.startsWith('.')) continue;
+          if (!this.auth.hasPermission(principal, node, 'read')) continue;
+
+          const p = parentPath ? `${parentPath}/${node.name}` : node.name;
+          items.push(make(node, p));
+          if (node.kind === 'directory' && recursive) walk(node.id, p);
+        }
+      };
+      walk(root.id, root.path);
+      return items.sort((a, b) => compare(pathOf(a), pathOf(b)));
+    }
+
+    const { names, exclude } = filter;
+    if (exclude && isExcluded(root.path, exclude)) return [];
+
+    type Hit = { node: VfsNode; path: string };
+    const byPath = (a: Hit, b: Hit) => compare(a.path, b.path);
+    const cmp =
+      filter.orderBy === 'updatedAt'
+        ? (a: Hit, b: Hit) => b.node.meta.updatedAt - a.node.meta.updatedAt || byPath(a, b)
+        : byPath;
+    const top = new TopN<Hit>(cmp, filter.limit);
+
+    const walk = (parentId: string | null, parentPath: string) => {
+      for (const node of this.nodeStore.getChildren(parentId)) {
+        if (node.flags.isHidden) continue;
+        if (ignoreHidden && node.name.startsWith('.')) continue;
+        const isFile = node.kind === 'file';
+        if (names && isFile && !names.some((re) => re.test(node.name))) continue;
+        if (!this.auth.hasPermission(principal, node, 'read')) continue;
+
+        const p = parentPath ? `${parentPath}/${node.name}` : node.name;
+        // 根とその上は除かれていない（上で見た）ので、ここで見るのは p 自身だけでよい（除いた所には降りない）
+        if (exclude && exclude.has(p)) continue;
+        if (!names || isFile) top.push({ node, path: p });
+        if (!isFile && recursive) walk(node.id, p);
+      }
+    };
+    walk(root.id, root.path);
+    return top.result().map((h) => make(h.node, h.path));
+  }
+
+  /**
+   * listFiles の detail の 1 件（13 欄。stat() と違い、ゴミ箱の欄・管轄の印は付けない）。
+   * flags・acl は繋がっていない写し（返した物を書き換えても索引は変わらない）。写し方は JSON の往復と同じ結果（copyJson）。
+   */
+  private _listEntry(node: VfsNode, path: string): VfsStat {
+    return {
+      id: node.id,
+      path,
+      name: node.name,
+      kind: node.kind,
+      size: node.meta.size,
+      createdAt: node.meta.createdAt,
+      updatedAt: node.meta.updatedAt,
+      mimeType: node.meta.mimeType,
+      version: node.meta.version,
+      hash: node.meta.hash,
+      syncState: node.meta.syncState,
+      flags: copyJson(node.flags),
+      acl: copyJson(node.acl),
+    };
+  }
   private _filterTreeByPermission(principal: Principal, nodes: TreeNode[]): TreeNode[] {
     if (principal.type === 'system') return nodes;
     return nodes.filter((node) => {
