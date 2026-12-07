@@ -42,6 +42,8 @@ export interface VfsContext {
  * 既に線を越えた環境でも、ログ・設定・配信物の展開・会話の添付の保存が止まらず、OS が起動するため。
  * ゲストが渡せる `opts.system` は見ない（`fs:write` は opts をそのまま渡す）。特権の表に載ったデーモンの
  * 主体（`{ type: 'system', id: アプリ }`）も免除しない —— 同期の stub は断る側に入る。
+ * 免除は主体の値で決める。登録簿（誰でも書ける）に特権のファイルのパスと id `kernel` を書けば、その個体はここを
+ * 抜けうる。数の上限は資源の守りで権限の境界ではない（設定 preferences.vfsNodeLimits で誰でも上げられる）ので、残してある。
  */
 export function isKernelPrincipal(principal: Principal): boolean {
   return principal.type === SYSTEM_PRINCIPAL.type && principal.id === SYSTEM_PRINCIPAL.id;
