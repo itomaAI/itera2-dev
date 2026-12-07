@@ -29,6 +29,12 @@ export interface VfsContext {
   providerManager?: ProviderManager;
   /** ノードの数の上限（T-0830）。VfsService.setNodeLimits が置き換える。無ければ既定 */
   nodeLimits?: NodeLimits;
+  /**
+   * 数を確かめてから書き終わる（commit する）までの間の「作ることにした数」（T-0830）。
+   * 確かめと commit の間には await が在るので、並んで走る作成どうしが同じ空きを数えないよう、ここに積む。
+   * 無ければ最初に使う操作が作る
+   */
+  nodeReservation?: { pending: number };
 }
 
 /**
@@ -101,8 +107,32 @@ export abstract class BaseOperation<TArgs, TReturn> {
     if (adding <= 0) return;
     if (isKernelPrincipal(principal)) return;
     const max = (this.ctx.nodeLimits ?? DEFAULT_NODE_LIMITS).max;
-    const used = this.ctx.nodeStore.getNodeCount();
+    // 並んで走る作成が「作ることにした」数も数える（まだ commit されていない分）
+    const used = this.ctx.nodeStore.getNodeCount() + (this.ctx.nodeReservation?.pending ?? 0);
     if (used + adding > max) throw new VfsError('ENOSPC', nodeLimitMessage(used, adding, max));
+  }
+
+  /**
+   * 錠の中の作る所を包む（T-0830）。`reserve(n)` は数を確かめ（超えるなら ENOSPC）、n を「作ることにした数」に積む。
+   * 積んだ分は、fn が終わったとき（commit の後・失敗したとき）に必ず下ろす。OS 自身（SYSTEM_PRINCIPAL）は積まない。
+   */
+  protected async withNodeReservation<T>(
+    principal: Principal,
+    fn: (reserve: (adding: number) => void) => Promise<T>,
+  ): Promise<T> {
+    const r = (this.ctx.nodeReservation ??= { pending: 0 });
+    let held = 0;
+    const reserve = (adding: number) => {
+      this.checkNodeLimit(principal, adding);
+      if (adding <= 0 || isKernelPrincipal(principal)) return;
+      r.pending += adding;
+      held += adding;
+    };
+    try {
+      return await fn(reserve);
+    } finally {
+      r.pending -= held;
+    }
   }
 
   /**
@@ -157,33 +187,35 @@ export abstract class BaseOperation<TArgs, TReturn> {
 
     const parentId = await this.ensureDir(principal, parentPath, countNodes);
 
-    return this.ctx.lockManager.acquire(normPath, async () => {
-      const reCheckId = this.ctx.pathResolver.getIdByPath(normPath);
-      if (reCheckId !== undefined && reCheckId !== null) {
-        const node = this.ctx.nodeStore.getNode(reCheckId);
-        if (node?.kind !== 'directory')
-          throw new VfsError('ENOTDIR', `Path exists but is not a directory: ${normPath}`);
-        return reCheckId;
-      }
+    return this.ctx.lockManager.acquire(normPath, () =>
+      this.withNodeReservation(principal, async (reserveNodes) => {
+        const reCheckId = this.ctx.pathResolver.getIdByPath(normPath);
+        if (reCheckId !== undefined && reCheckId !== null) {
+          const node = this.ctx.nodeStore.getNode(reCheckId);
+          if (node?.kind !== 'directory')
+            throw new VfsError('ENOTDIR', `Path exists but is not a directory: ${normPath}`);
+          return reCheckId;
+        }
 
-      this.ctx.auth.checkNodePermission(principal, parentId, 'write');
-      if (countNodes) this.checkNodeLimit(principal, 1);
+        this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+        if (countNodes) reserveNodes(1);
 
-      const newNode: VfsNode = {
-        id: this.generateId(),
-        name,
-        parentId,
-        kind: 'directory',
-        flags: { isSystem: false, isTrashed: false },
-        meta: { size: 0, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
-        acl: this.ctx.auth.getDefaultAcl(principal, parentId),
-      };
+        const newNode: VfsNode = {
+          id: this.generateId(),
+          name,
+          parentId,
+          kind: 'directory',
+          flags: { isSystem: false, isTrashed: false },
+          meta: { size: 0, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
+          acl: this.ctx.auth.getDefaultAcl(principal, parentId),
+        };
 
-      const tx = this.createTransaction(principal);
-      tx.put(newNode);
-      await tx.commit();
+        const tx = this.createTransaction(principal);
+        tx.put(newNode);
+        await tx.commit();
 
-      return newNode.id;
-    });
+        return newNode.id;
+      }),
+    );
   }
 }

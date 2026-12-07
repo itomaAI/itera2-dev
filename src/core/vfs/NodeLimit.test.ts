@@ -242,11 +242,25 @@ describe('ノードを作る操作は線で断られ、1 つ手前では通る',
     expect(ns.getNodeCount()).toBe(n + 5);
     expect(await vfs.readFile(U, 'data/dir2/sub/z.md')).toBe('z');
   });
-  it('コピーはゴミ箱の中の物を数えない（写さないので）', async () => {
-    await vfs.deleteFile(U, 'data/dir/y.md'); // trash/ が増える
-    const n = lineAt(4); // dir・x・sub・z の 4 つ
+  it('コピーはゴミ箱の印の付いた子を数えない（写さないので。copyRecursive と同じ選び方）', async () => {
+    // 生きたフォルダの下に isTrashed の子が残っている形（古い索引など）を直に作る
+    const y = [...ns.memoryMap.values()].find((n) => n.name === 'y.md')!;
+    ns.memoryMap.set(y.id, { ...y, flags: { ...y.flags, isTrashed: true } });
+    const n = lineAt(4); // dir・x・sub・z の 4 つ（y は写さない）
     await vfs.copyFile(U, 'data/dir', 'data/dir3');
     expect(ns.getNodeCount()).toBe(n + 4);
+    expect(vfs.exists(U, 'data/dir3/y.md')).toBe(false);
+  });
+  it('同時に走る作成（コピーと新しいファイル）でも、断る線を越えない', async () => {
+    const n = lineAt(5); // data/dir のコピー（5 つ）がちょうど入る
+    const results = await Promise.allSettled([
+      vfs.copyFile(U, 'data/dir', 'data/dir4'),
+      vfs.writeFile(U, 'data/other.md', 'o'),
+    ]);
+    expect(ns.getNodeCount()).toBeLessThanOrEqual(n + 5);
+    const refused = results.filter((r) => r.status === 'rejected');
+    expect(refused.length).toBe(1);
+    expect((refused[0] as PromiseRejectedResult).reason.code).toBe('ENOSPC');
   });
 });
 
