@@ -305,7 +305,7 @@ export class TreeView {
           const paddingRaw = parentDiv.style.paddingLeft || '8px';
           const parentPadding = parseInt(paddingRaw.replace('px', ''), 10);
           indentLevel = (parentPadding - 8) / 12 + 1;
-          // マウント地点の行も data-virtual を持つ（getTree はルート以外のマウントに
+          // マウント地点の行も data-virtual を持つ（getTreeLevel はルート以外のマウントに
           // isVirtual を立てる。ルートはノードとして描かれない）。したがってここは
           // data-virtual だけを見ればよい。data-mount も見る条件を一度書いたが、
           // 変異試験で「外しても何も落ちない」＝起きえない場合だと分かったので落とした。
@@ -571,7 +571,7 @@ export class TreeView {
    *
    *   したがって同期対象のファイルは、実体化されていても ☁️ を出し続ける。
    *
-   * ★ 出すのは「ルート以外のプロバイダが管轄する領域」だけ（判定は VfsService.getTree）。
+   * ★ 出すのは「ルート以外のプロバイダが管轄する領域」だけ（判定は VfsService.getTreeLevel。getTree と同じ規則）。
    *   ルート同期（VFS 全体）まで含めると全件に付き、印としての情報量がゼロになる。
    */
   private _getSyncIndicator(isVirtual: boolean, isStub: boolean): string {
