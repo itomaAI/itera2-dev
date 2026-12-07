@@ -417,6 +417,10 @@
     "sync.status.error": "오류",
     "chat.exitFullscreen": "전체 화면 종료(Esc)",
     "oauth.pasteToken": "{provider}의 액세스 토큰을 붙여 넣으세요:",
-    "oauth.saveToken": "토큰 저장"
+    "oauth.saveToken": "토큰 저장",
+    "storage.tooltipBytes": "저장 공간: {usedMb} / {maxMb} MB.",
+    "storage.tooltip": "저장 공간: {usedMb} / {maxMb} MB. 파일과 폴더: {nodes} / {nodesMax} ({nodesWarn}부터 표시).",
+    "storage.nodesWarn": "파일과 폴더: {used} / {max}.",
+    "storage.nodesFull": "파일과 폴더: {used} / {max}. 새 파일과 폴더를 만들 수 없습니다."
   }
 }

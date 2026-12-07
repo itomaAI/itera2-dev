@@ -417,6 +417,10 @@
     "sync.status.error": "錯誤",
     "chat.exitFullscreen": "結束全螢幕（Esc）",
     "oauth.pasteToken": "請貼上 {provider} 的存取權杖：",
-    "oauth.saveToken": "儲存權杖"
+    "oauth.saveToken": "儲存權杖",
+    "storage.tooltipBytes": "儲存空間：{usedMb} / {maxMb} MB。",
+    "storage.tooltip": "儲存空間：{usedMb} / {maxMb} MB。檔案與資料夾：{nodes} / {nodesMax}（從 {nodesWarn} 起提示）。",
+    "storage.nodesWarn": "檔案與資料夾：{used} / {max}。",
+    "storage.nodesFull": "檔案與資料夾：{used} / {max}。無法建立新的檔案與資料夾。"
   }
 }

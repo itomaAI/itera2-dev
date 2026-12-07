@@ -417,6 +417,10 @@
     "sync.status.error": "エラー",
     "chat.exitFullscreen": "全画面を終了（Esc）",
     "oauth.pasteToken": "{provider} のアクセストークンを貼り付けてください:",
-    "oauth.saveToken": "トークンを保存"
+    "oauth.saveToken": "トークンを保存",
+    "storage.tooltipBytes": "容量: {usedMb} / {maxMb} MB。",
+    "storage.tooltip": "容量: {usedMb} / {maxMb} MB。ファイルとフォルダ: {nodes} / {nodesMax}（{nodesWarn} から表示）。",
+    "storage.nodesWarn": "ファイルとフォルダ: {used} / {max}。",
+    "storage.nodesFull": "ファイルとフォルダ: {used} / {max}。新しいファイルとフォルダは作れません。"
   }
 }

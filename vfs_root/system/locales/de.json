@@ -439,6 +439,10 @@
     "sync.status.error": "Fehler",
     "chat.exitFullscreen": "Vollbild beenden (Esc)",
     "oauth.pasteToken": "Zugriffstoken für „{provider}“ einfügen:",
-    "oauth.saveToken": "Token speichern"
+    "oauth.saveToken": "Token speichern",
+    "storage.tooltipBytes": "Speicher: {usedMb} von {maxMb} MB.",
+    "storage.tooltip": "Speicher: {usedMb} von {maxMb} MB. Dateien und Ordner: {nodes} von {nodesMax} (Hinweis ab {nodesWarn}).",
+    "storage.nodesWarn": "Dateien und Ordner: {used} von {max}.",
+    "storage.nodesFull": "Dateien und Ordner: {used} von {max}. Neue Dateien und Ordner können nicht erstellt werden."
   }
 }

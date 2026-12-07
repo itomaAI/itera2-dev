@@ -492,6 +492,8 @@ export class SystemBootstrapper {
     // 言語を切り替えたら会話欄の枠の文（ボタン・読み込み中の表示など）を描き直す。本文は訳さない（T-0545）
     i18n.onChange(() => desktop.panels.chat.renderHistory(history.get()));
     desktop.updateStorageUI(vfs.getUsage());
+    // ここまでに越えていた数の線は知らせない（既に越えた環境は、帯の色と文字だけ。T-0830）
+    desktop.armStorageNotices();
 
     await cognitiveManager.refreshEngineConfig();
     await maintenanceDaemon.start();
