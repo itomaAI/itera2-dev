@@ -227,6 +227,11 @@ export class NodeStore {
     return this.totalSize;
   }
 
+  /** 全ノードの数（ファイル＋フォルダ。stub・ゴミ箱・system/ の下も）。数の上限が見る（T-0830） */
+  getNodeCount(): number {
+    return this.memoryMap.size;
+  }
+
   getNode(id: string): VfsNode | undefined {
     return this.memoryMap.get(id);
   }

@@ -439,6 +439,10 @@
     "sync.status.error": "Error",
     "chat.exitFullscreen": "Salir de pantalla completa (Esc)",
     "oauth.pasteToken": "Pega el token de acceso de '{provider}':",
-    "oauth.saveToken": "Guardar token"
+    "oauth.saveToken": "Guardar token",
+    "storage.tooltipBytes": "Almacenamiento: {usedMb} de {maxMb} MB.",
+    "storage.tooltip": "Almacenamiento: {usedMb} de {maxMb} MB. Archivos y carpetas: {nodes} de {nodesMax} (aviso desde {nodesWarn}).",
+    "storage.nodesWarn": "Archivos y carpetas: {used} de {max}.",
+    "storage.nodesFull": "Archivos y carpetas: {used} de {max}. No se pueden crear archivos ni carpetas nuevos."
   }
 }

@@ -151,6 +151,25 @@ The bytes are on the host, so opening a file fetches it again automatically.
   per the table above, it means something that must not be dropped was not dropped.
 * `local_release` does the same (and can be narrowed to a path). **Both go through the same function.**
 
+## The VFS file-and-folder limit
+
+The VFS holds at most `preferences.vfsNodeLimits.max` files and folders (default 200,000; stubs count, see
+`05_customization.md`). Before each pass the daemon counts what it would newly create from the host (files and
+folders that are on the host, not in the VFS and not in the anchor, ignored paths excluded) and compares it with
+the room left (`MetaOS.fs.getUsage().nodes`):
+
+* **If it does not fit, nothing new is created in that pass** — no stub, no folder. Sending VFS changes to the host,
+  deleting and updating go on as usual. On a first mount this means the mount does not start.
+* You get one notification per root and shortfall (how many are new on the host, how much room is left). It is not
+  repeated while the numbers stay the same.
+* What was not created is not written to the anchor, so the next pass sees it as new again — it is added once
+  there is room, and it can never be mistaken for a deletion.
+* If the limit is hit in the middle of a pass anyway (another writer), the rest of that pass creates nothing and
+  you get one notification with the number left out. A folder that could not be created is never written to the
+  anchor (otherwise the next pass would read it as deleted in the VFS and delete it on the host).
+* To bring in fewer, add ignore patterns for the root (below). To allow more, raise `vfsNodeLimits.max`.
+* With an older host that does not report `nodes`, the count is not checked beforehand.
+
 ## Ignored files (settings app)
 
 For a tree whose contents you never intend to bring into the VFS (a dataset, say), it is better not to create stubs at all.

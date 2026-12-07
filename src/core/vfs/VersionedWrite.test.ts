@@ -40,6 +40,10 @@ class MemoryNodeStore {
   getTotalSize() {
     return 0;
   }
+  /** ノードの数の上限が見る口（T-0830） */
+  getNodeCount() {
+    return this.memoryMap.size;
+  }
   private add(node: VfsNode) {
     if (!this.childrenIndex.has(node.parentId)) this.childrenIndex.set(node.parentId, new Map());
     this.childrenIndex.get(node.parentId)!.set(node.name, node.id);

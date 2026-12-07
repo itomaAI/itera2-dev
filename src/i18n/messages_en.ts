@@ -467,6 +467,13 @@ export const EN = {
   // ---- oauth dialog
   'oauth.pasteToken': "Paste access token for '{provider}':",
   'oauth.saveToken': 'Save Token',
+
+  // ---- storage indicator (T-0830)
+  'storage.tooltipBytes': 'Storage: {usedMb} of {maxMb} MB.',
+  'storage.tooltip':
+    'Storage: {usedMb} of {maxMb} MB. Files and folders: {nodes} of {nodesMax} (notice from {nodesWarn}).',
+  'storage.nodesWarn': 'Files and folders: {used} of {max}.',
+  'storage.nodesFull': 'Files and folders: {used} of {max}. New files and folders cannot be created.',
   // @@END
 } as const satisfies Record<
   string,

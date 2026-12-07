@@ -250,6 +250,24 @@ export function uniquePath(path: string, exists: (p: string) => boolean): string
 }
 
 export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; opts: CopyOptions }, string> {
+  /** コピーで作るノードの数（T-0830）。copyRecursive と同じ選び方（ゴミ箱の物・読めない物はその下ごと飛ばす） */
+  private countCopyNodes(principal: Principal, srcId: string): number {
+    const src = this.ctx.nodeStore.getNode(srcId);
+    if (!src) return 0;
+    if (src.kind === 'file') return 1;
+    let n = 1;
+    const walk = (dirId: string) => {
+      for (const child of this.ctx.nodeStore.getChildren(dirId)) {
+        if (child.flags.isTrashed) continue;
+        if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
+        n++;
+        if (child.kind === 'directory') walk(child.id);
+      }
+    };
+    walk(srcId);
+    return n;
+  }
+
   async execute(principal: Principal, args: { srcPath: string; destPath: string; opts: CopyOptions }): Promise<string> {
     const { srcPath, destPath } = args;
     const normSrc = this.ctx.pathResolver.normalizePath(srcPath);
@@ -261,125 +279,142 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
     const newName = parts.pop()!;
     const destParentPath = parts.join('/');
 
+    // 作る数の全部（写す物＋無い親フォルダ）を、1 つも作る前に数える（T-0830。バイトの totalSizeDelta と同じ形）
+    const srcIdBefore = this.ctx.pathResolver.getIdByPath(normSrc);
+    if (srcIdBefore && this.ctx.pathResolver.getIdByPath(normDest) === undefined) {
+      this.checkNodeLimit(
+        principal,
+        this.countMissingNodes(destParentPath) + this.countCopyNodes(principal, srcIdBefore),
+      );
+    }
+
     while (true) {
       let shouldRetry = false;
-      const destParentId = await this.ensureDir(principal, destParentPath);
+      const destParentId = await this.ensureDir(principal, destParentPath, true);
 
-      const res = await this.ctx.lockManager.acquireMultiple([normSrc, normDest], async () => {
-        if (destParentId !== null && !this.ctx.nodeStore.getNode(destParentId)) {
-          shouldRetry = true;
-          return null;
-        }
+      const res = await this.ctx.lockManager.acquireMultiple([normSrc, normDest], () =>
+        this.withNodeReservation(principal, async (reserveNodes) => {
+          if (destParentId !== null && !this.ctx.nodeStore.getNode(destParentId)) {
+            shouldRetry = true;
+            return null;
+          }
 
-        const srcId = this.ctx.pathResolver.getIdByPath(normSrc);
-        if (srcId === undefined || srcId === null)
-          throw new VfsError('ENOENT', `Source not found or cannot be root: ${normSrc}`);
+          const srcId = this.ctx.pathResolver.getIdByPath(normSrc);
+          if (srcId === undefined || srcId === null)
+            throw new VfsError('ENOENT', `Source not found or cannot be root: ${normSrc}`);
 
-        this.ctx.auth.checkNodePermission(principal, srcId, 'read');
+          this.ctx.auth.checkNodePermission(principal, srcId, 'read');
 
-        const destId = this.ctx.pathResolver.getIdByPath(normDest);
-        if (destId !== undefined) throw new VfsError('EEXIST', `Destination already exists: ${normDest}`);
+          const destId = this.ctx.pathResolver.getIdByPath(normDest);
+          if (destId !== undefined) throw new VfsError('EEXIST', `Destination already exists: ${normDest}`);
 
-        this.ctx.auth.checkNodePermission(principal, destParentId, 'write');
-        const srcNode = this.ctx.nodeStore.getNode(srcId)!;
+          this.ctx.auth.checkNodePermission(principal, destParentId, 'write');
+          const srcNode = this.ctx.nodeStore.getNode(srcId)!;
 
-        const tx = this.createTransaction(principal);
+          const tx = this.createTransaction(principal);
 
-        if (srcNode.kind === 'file') {
-          const sizeDelta = srcNode.meta.syncState === 'stub' ? 0 : srcNode.meta.size || 0;
-          this.checkQuota(sizeDelta, srcNode.flags.isSystem);
+          if (srcNode.kind === 'file') {
+            const sizeDelta = srcNode.meta.syncState === 'stub' ? 0 : srcNode.meta.size || 0;
+            this.checkQuota(sizeDelta, srcNode.flags.isSystem);
+            reserveNodes(1);
 
-          if (!srcNode.contentRef) throw new Error('Source file has no content.');
-          const blob = await this.ctx.contentStore.readBlob(srcNode.contentRef);
+            if (!srcNode.contentRef) throw new Error('Source file has no content.');
+            const blob = await this.ctx.contentStore.readBlob(srcNode.contentRef);
 
-          const newNode: VfsNode = {
-            id: this.generateId(),
-            name: newName,
-            parentId: destParentId,
-            kind: 'file',
-            flags: { isSystem: srcNode.flags.isSystem, isTrashed: false },
-            meta: {
-              size: blob.size,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-              version: 1,
-              hash: srcNode.meta.hash,
-            },
-            acl: this.ctx.auth.getDefaultAcl(principal, destParentId),
-          };
-          newNode.contentRef = await this.ctx.contentStore.write(contentKey(newNode.id, newNode.meta.version), blob);
-          tx.put(newNode);
-          await tx.commit();
-          return `Copied file: ${normSrc} -> ${normDest}`;
-        } else {
-          let count = 0;
-          let totalSizeDelta = 0;
+            const newNode: VfsNode = {
+              id: this.generateId(),
+              name: newName,
+              parentId: destParentId,
+              kind: 'file',
+              flags: { isSystem: srcNode.flags.isSystem, isTrashed: false },
+              meta: {
+                size: blob.size,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                version: 1,
+                hash: srcNode.meta.hash,
+              },
+              acl: this.ctx.auth.getDefaultAcl(principal, destParentId),
+            };
+            newNode.contentRef = await this.ctx.contentStore.write(contentKey(newNode.id, newNode.meta.version), blob);
+            tx.put(newNode);
+            await tx.commit();
+            return `Copied file: ${normSrc} -> ${normDest}`;
+          } else {
+            let count = 0;
+            let totalSizeDelta = 0;
 
-          const calculateTotalSize = (dirId: string) => {
-            const children = this.ctx.nodeStore.getChildren(dirId);
-            for (const child of children) {
-              if (child.flags.isTrashed) continue;
-              if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
-              if (child.kind === 'file') {
-                if (child.meta.syncState !== 'stub') {
-                  totalSizeDelta += child.meta.size || 0;
+            const calculateTotalSize = (dirId: string) => {
+              const children = this.ctx.nodeStore.getChildren(dirId);
+              for (const child of children) {
+                if (child.flags.isTrashed) continue;
+                if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
+                if (child.kind === 'file') {
+                  if (child.meta.syncState !== 'stub') {
+                    totalSizeDelta += child.meta.size || 0;
+                  }
+                } else {
+                  calculateTotalSize(child.id);
                 }
-              } else {
-                calculateTotalSize(child.id);
               }
-            }
-          };
-          calculateTotalSize(srcId);
-          this.checkQuota(totalSizeDelta, srcNode.flags.isSystem);
+            };
+            calculateTotalSize(srcId);
+            this.checkQuota(totalSizeDelta, srcNode.flags.isSystem);
+            // 写すノードの全部（根のフォルダ＋中身）を、1 つも作る前に（T-0830）
+            reserveNodes(this.countCopyNodes(principal, srcId));
 
-          const copyRecursive = async (sourceDirId: string, currentDestParentId: string | null) => {
-            const children = this.ctx.nodeStore.getChildren(sourceDirId);
-            for (const child of children) {
-              if (child.flags.isTrashed) continue;
-              if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
+            const copyRecursive = async (sourceDirId: string, currentDestParentId: string | null) => {
+              const children = this.ctx.nodeStore.getChildren(sourceDirId);
+              for (const child of children) {
+                if (child.flags.isTrashed) continue;
+                if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
 
-              const newId = this.generateId();
-              const newNode: VfsNode = {
-                id: newId,
-                name: child.name,
-                parentId: currentDestParentId,
-                kind: child.kind,
-                flags: { ...child.flags },
-                meta: { ...child.meta, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
-                acl: this.ctx.auth.getDefaultAcl(principal, currentDestParentId),
-              };
+                const newId = this.generateId();
+                const newNode: VfsNode = {
+                  id: newId,
+                  name: child.name,
+                  parentId: currentDestParentId,
+                  kind: child.kind,
+                  flags: { ...child.flags },
+                  meta: { ...child.meta, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
+                  acl: this.ctx.auth.getDefaultAcl(principal, currentDestParentId),
+                };
 
-              if (child.kind === 'file') {
-                if (child.contentRef) {
-                  const blob = await this.ctx.contentStore.readBlob(child.contentRef);
-                  newNode.contentRef = await this.ctx.contentStore.write(contentKey(newId, newNode.meta.version), blob);
+                if (child.kind === 'file') {
+                  if (child.contentRef) {
+                    const blob = await this.ctx.contentStore.readBlob(child.contentRef);
+                    newNode.contentRef = await this.ctx.contentStore.write(
+                      contentKey(newId, newNode.meta.version),
+                      blob,
+                    );
+                  }
+                  tx.put(newNode);
+                  count++;
+                } else {
+                  tx.put(newNode);
+                  await copyRecursive(child.id, newId);
                 }
-                tx.put(newNode);
-                count++;
-              } else {
-                tx.put(newNode);
-                await copyRecursive(child.id, newId);
               }
-            }
-          };
+            };
 
-          const rootNewId = this.generateId();
-          const rootNewNode: VfsNode = {
-            id: rootNewId,
-            name: newName,
-            parentId: destParentId,
-            kind: 'directory',
-            flags: { isSystem: srcNode.flags.isSystem, isTrashed: false },
-            meta: { size: 0, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
-            acl: this.ctx.auth.getDefaultAcl(principal, destParentId),
-          };
-          tx.put(rootNewNode);
+            const rootNewId = this.generateId();
+            const rootNewNode: VfsNode = {
+              id: rootNewId,
+              name: newName,
+              parentId: destParentId,
+              kind: 'directory',
+              flags: { isSystem: srcNode.flags.isSystem, isTrashed: false },
+              meta: { size: 0, createdAt: Date.now(), updatedAt: Date.now(), version: 1 },
+              acl: this.ctx.auth.getDefaultAcl(principal, destParentId),
+            };
+            tx.put(rootNewNode);
 
-          await copyRecursive(srcId, rootNewId);
-          await tx.commit();
-          return `Copied directory: ${normSrc} -> ${normDest} (${count} files)`;
-        }
-      });
+            await copyRecursive(srcId, rootNewId);
+            await tx.commit();
+            return `Copied directory: ${normSrc} -> ${normDest} (${count} files)`;
+          }
+        }),
+      );
 
       if (shouldRetry) continue;
       return res!;

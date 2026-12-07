@@ -308,7 +308,14 @@
           return i > 0 ? full.substring(0, i) : '';
         }
 
-        async function ensureDirRecursive(dir, knownDirs) {
+        /**
+         * フォルダを（無ければ親ごと）作る。既に在る（EEXIST）などの失敗は黙って進む。
+         * `strict` のときだけ、作れなかった（ENOSPC ＝ VFS の数の上限）ことを投げる（T-0830）。
+         * ★ 調停の分岐 3（ホストに新規）は strict で呼ぶ。黙って進むと、作れなかったフォルダが
+         *   next（＝ 次のアンカー）に載り、次の巡回で「アンカーに在る・ホストに在る・VFS に無い」＝
+         *   isLocallyDeleted と読まれて、**ホストのフォルダに DELETE が飛ぶ**。
+         */
+        async function ensureDirRecursive(dir, knownDirs, strict) {
           if (!dir) return;
           let cur = '';
           for (const seg of dir.split('/').filter(Boolean)) {
@@ -316,9 +323,61 @@
             if (knownDirs && knownDirs.has(cur)) continue;
             try {
               await MetaOS.fs.mkdir(cur);
-            } catch (e) {}
+            } catch (e) {
+              if (strict && isNodeLimitError(e)) throw e;
+            }
             if (knownDirs) knownDirs.add(cur);
           }
+        }
+
+        // ---------- VFS のノードの数の上限（T-0830） ----------
+        /** VFS が「数の上限で作れない」と断ったか（容量と同じ ENOSPC） */
+        function isNodeLimitError(e) {
+          return !!e && e.code === 'ENOSPC';
+        }
+
+        /**
+         * この巡回でホストから新しく作ることになる数。分岐 3（ホストに在り・VFS に無く・アンカーに無い）と
+         * 同じ条件で、墓石・無視のパターンに当たる物は数えない。フォルダも 1 つに数える。
+         */
+        function countNewFromHost(remote, local, anchor, mountPath, isIgnored) {
+          let n = 0;
+          for (const rel of Object.keys(remote)) {
+            const r = remote[rel];
+            if (!rel || !r || r.isDeleted) continue;
+            if (isIgnored(rel)) continue;
+            if (local[`${mountPath}/${rel}`] || anchor[rel]) continue;
+            n++;
+          }
+          return n;
+        }
+
+        /**
+         * VFS の数の空きに needed 個が入るか（MetaOS.fs.getUsage() の nodes から）。
+         * nodes を返さない（古い）ホストでは確かめない（checked: false・fits: true ＝ 今のまま）。
+         */
+        function nodeRoom(usage, needed) {
+          const n = usage && typeof usage === 'object' ? usage.nodes : null;
+          if (!n || typeof n.used !== 'number' || typeof n.max !== 'number' || !Number.isFinite(n.used + n.max))
+            return { checked: false, fits: true };
+          const free = Math.max(0, n.max - n.used);
+          return { checked: true, fits: needed <= free, needed, free, used: n.used, max: n.max };
+        }
+
+        const fmtCount = (n) => Number(n).toLocaleString('en-US');
+
+        // 数の上限で取り込めなかったことを、同じマウント・同じ不足の数では 1 度だけ知らせる（黙って繰り返さない）
+        const nodeLimitNotified = new Set();
+        function notifyNodeLimitOnce(key, msg) {
+          log(msg);
+          if (nodeLimitNotified.has(key)) return;
+          nodeLimitNotified.add(key);
+          try {
+            MetaOS.host.notify(msg, 'Local Bridge');
+          } catch (e) {}
+          try {
+            MetaOS.ai.log(msg, 'warning');
+          } catch (e) {}
         }
 
         const anchorPath = (conn, root) => `${ANCHOR_DIR}/${conn.name}__${root}.json`;
@@ -630,6 +689,36 @@
             );
           }
 
+          // VFS のノードの数の上限（T-0830）。ホストから新しく作る数を先に数え、空きに入り切らないなら、
+          // この巡回では stub もフォルダも 1 つも新しく作らない（送る・消す・差し替えるは今のまま）。
+          // 初めてのマウントなら、これが「マウントを始めない」に当たる。
+          // ★ 作らなかった物は next に入れない（アンカーに無いまま）。次の巡回でもホストに在り・VFS に無く・
+          //   アンカーに無い ＝ また分岐 3 に来るだけで、削除の分岐（2 はアンカーに在ることが要る・2b は VFS に在ることが要る）には流れない。
+          let skipNew = false;
+          let notAdded = 0;
+          let toldBeforehand = false;
+          try {
+            const needed = countNewFromHost(remote, local, anchor, mountPath, (rel) =>
+              isIgnoredCompiled(rel, compiledIgnore),
+            );
+            if (needed > 0) {
+              const room = nodeRoom(await MetaOS.fs.getUsage(), needed);
+              if (!room.fits) {
+                skipNew = true;
+                toldBeforehand = true;
+                notifyNodeLimitOnce(
+                  `${mountPath}:short:${needed - room.free}`,
+                  `[Local Bridge] /${mountPath}: the host has ${fmtCount(needed)} new files and folders, ` +
+                    `but the VFS has room for ${fmtCount(room.free)} more (${fmtCount(room.used)} of ${fmtCount(room.max)} files and folders). ` +
+                    `None of them were added; sending and updating continue. To bring in fewer, add ignore patterns for this root ` +
+                    `in the Local Bridge settings. To allow more, raise preferences.vfsNodeLimits.max.`,
+                );
+              }
+            }
+          } catch (e) {
+            log(`Could not check the VFS node limit (${conn.name}/${root}): ${e.message}`);
+          }
+
           // 消えたディレクトリはループ内では消さない（理由はループ後の掃除を参照）。
           const vanishedDirs = [];
 
@@ -753,11 +842,16 @@
 
               // 3. リモートに新規 → スタブを作る
               if (r && !l && !a) {
+                // 数の上限で、この巡回では作らない（next にも入れない。上の T-0830 の段落）
+                if (skipNew) {
+                  notAdded++;
+                  continue;
+                }
                 if (r.kind === 'directory') {
-                  await ensureDirRecursive(full, knownDirs);
+                  await ensureDirRecursive(full, knownDirs, true);
                   next[rel] = { kind: 'directory', size: 0, updatedAt: r.updatedAt, hash: null };
                 } else {
-                  await ensureDirRecursive(parentPath(full), knownDirs);
+                  await ensureDirRecursive(parentPath(full), knownDirs, true);
                   await MetaOS.fs.createStub(full, { size: r.size, updatedAt: r.updatedAt, hash: r.hash });
                   next[rel] = { kind: 'file', size: r.size, updatedAt: r.updatedAt, hash: r.hash };
                 }
@@ -818,8 +912,24 @@
                 continue;
               }
             } catch (e) {
+              // 数の上限に途中で当たった（数え違い・ほかの書き手）。この巡回の残りは作らない（T-0830）
+              if (isNodeLimitError(e)) {
+                skipNew = true;
+                notAdded++;
+                continue;
+              }
               log(`Could not reconcile the entry ${conn.name}/${root}/${rel}: ${e.message}`);
             }
+          }
+
+          if (notAdded > 0 && !toldBeforehand) {
+            notifyNodeLimitOnce(
+              `${mountPath}:refused:${notAdded}`,
+              `[Local Bridge] /${mountPath}: ${fmtCount(notAdded)} new files and folders from the host were not added ` +
+                `because the VFS reached its file-and-folder limit. They are tried again on the next pass. ` +
+                `To bring in fewer, add ignore patterns for this root in the Local Bridge settings. ` +
+                `To allow more, raise preferences.vfsNodeLimits.max.`,
+            );
           }
 
           // 消えたディレクトリの掃除。

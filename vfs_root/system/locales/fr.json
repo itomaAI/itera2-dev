@@ -439,6 +439,10 @@
     "sync.status.error": "Erreur",
     "chat.exitFullscreen": "Quitter le plein écran (Échap)",
     "oauth.pasteToken": "Collez le jeton d’accès pour « {provider} » :",
-    "oauth.saveToken": "Enregistrer le jeton"
+    "oauth.saveToken": "Enregistrer le jeton",
+    "storage.tooltipBytes": "Stockage : {usedMb} sur {maxMb} Mo.",
+    "storage.tooltip": "Stockage : {usedMb} sur {maxMb} Mo. Fichiers et dossiers : {nodes} sur {nodesMax} (avis à partir de {nodesWarn}).",
+    "storage.nodesWarn": "Fichiers et dossiers : {used} sur {max}.",
+    "storage.nodesFull": "Fichiers et dossiers : {used} sur {max}. Impossible de créer de nouveaux fichiers ou dossiers."
   }
 }

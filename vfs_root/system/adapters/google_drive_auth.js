@@ -37,7 +37,8 @@ const CONFIG_PATH = 'system/config/gdrive.json';
 //   より強い分離が必要なら、IPC で直接デーモンへ渡す方式に変更すること。
 const TOKEN_PATH = 'system/temp/gdrive_token.json';
 
-const SYSTEM_PRINCIPAL = { type: 'system', id: 'system' };
+// src/core/vfs/types.ts の SYSTEM_PRINCIPAL と同じ値（OS 自身の主体。アダプタは import できないので値を写す。T-0830）
+const SYSTEM_PRINCIPAL = { type: 'system', id: 'kernel' };
 
 /** 失効の何ミリ秒前に無音更新を試みるか */
 const RENEW_MARGIN_MS = 5 * 60 * 1000;

@@ -417,6 +417,10 @@
     "sync.status.error": "错误",
     "chat.exitFullscreen": "退出全屏（Esc）",
     "oauth.pasteToken": "请粘贴 {provider} 的访问令牌：",
-    "oauth.saveToken": "保存令牌"
+    "oauth.saveToken": "保存令牌",
+    "storage.tooltipBytes": "存储：{usedMb} / {maxMb} MB。",
+    "storage.tooltip": "存储：{usedMb} / {maxMb} MB。文件和文件夹：{nodes} / {nodesMax}（从 {nodesWarn} 起提示）。",
+    "storage.nodesWarn": "文件和文件夹：{used} / {max}。",
+    "storage.nodesFull": "文件和文件夹：{used} / {max}。无法创建新的文件和文件夹。"
   }
 }

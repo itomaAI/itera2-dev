@@ -164,6 +164,7 @@
                 <span id="vfs-num" class="font-mono text-text-main">…</span>
               </div>
               <div class="bar bg-card"><div class="fill bg-primary" id="vfs-fill" style="width: 0%"></div></div>
+              <div id="vfs-sub" class="text-[10px] text-text-muted mt-1 font-mono"></div>
             </button>
           </div>
 
@@ -593,7 +594,21 @@
             if (!u || !u.max) throw new Error('no usage');
             DOM('vfs-num').textContent = `${fmtBytes(u.used)} / ${fmtBytes(u.max)}`;
             const full = u.used >= u.max - (u.reserved || 0);
-            paint('vfs-fill', u.used / u.max, full ? 'bg-error' : u.used / u.max > 0.85 ? 'bg-warning' : 'bg-primary');
+            const byteLevel = full ? 2 : u.used / u.max > 0.85 ? 1 : 0;
+            // ノード（ファイル＋フォルダ）の数と 2 段の上限（T-0830）。無い・壊れている（古いホスト）なら出さない
+            const n = u.nodes;
+            const okNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+            const hasNodes = n && okNum(n.used) && okNum(n.warn) && okNum(n.max) && n.max > 0;
+            const nodeLevel = !hasNodes ? 0 : n.used >= n.max ? 2 : n.used >= n.warn ? 1 : 0;
+            const level = Math.max(byteLevel, nodeLevel);
+            const ratio = Math.max(u.used / u.max, nodeLevel > 0 ? n.used / n.max : 0);
+            paint('vfs-fill', ratio, ['bg-primary', 'bg-warning', 'bg-error'][level]);
+            const sub = DOM('vfs-sub');
+            sub.textContent = hasNodes
+              ? `${n.used.toLocaleString('en-US')} / ${n.max.toLocaleString('en-US')} files and folders` +
+                (nodeLevel === 2 ? ' · new ones are refused' : '')
+              : '';
+            sub.className = `text-[10px] mt-1 font-mono ${['text-text-muted', 'text-warning', 'text-error'][nodeLevel]}`;
           } catch (e) {
             DOM('vfs-num').textContent = '–';
           }

@@ -43,6 +43,12 @@ export interface OsConfig {
      * 同期を要らない人は画面のチェックで切る（user 層に false が入る）
      */
     promptCloudSignIn?: boolean;
+    /**
+     * VFS のノード（ファイル＋フォルダ）の数の上限（T-0830）。warn 以上で知らせ、max を超える新規作成を断る。
+     * 未設定なら既定（10 万・20 万。config/constants.ts の VFS_NODE_LIMITS）。配信の preferences.json には書かない。
+     * 正の整数でない欄は既定へ、warn > max なら warn = max（core/vfs/nodeLimits.ts。配線は値をそのまま渡す）
+     */
+    vfsNodeLimits?: { warn?: number; max?: number };
   };
   appearance: {
     theme: string;

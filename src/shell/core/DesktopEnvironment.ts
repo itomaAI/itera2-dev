@@ -37,6 +37,7 @@ import { SyncModal } from '../modals/SyncModal';
 import { SessionHistoryModal } from '../modals/SessionHistoryModal';
 import type { SessionManager } from '../services/SessionManager';
 import { normalizeKeep } from '../../core/state/sessionArchive';
+import { NodeLineNotifier, crossingMessage, readNodes, renderStorage, storageView } from './storageIndicator';
 import type { SyncAdapterHost, SyncAdapterStatus } from '../services/SyncAdapterHost';
 // Services
 import { LpmlRenderer } from '../services/LpmlRenderer';
@@ -69,6 +70,8 @@ export class DesktopEnvironment {
   private _sessionHistoryModal: SessionHistoryModal;
 
   private saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  /** ノードの数の線を越えた知らせを 1 回ずつにする（T-0830） */
+  private nodeLineNotifier = new NodeLineNotifier();
   private activePrincipal: Principal = USER_PRINCIPAL;
   public isSudoMode: boolean = false;
 
@@ -202,28 +205,27 @@ export class DesktopEnvironment {
 
   // --- UI Manipulation Methods ---
 
-  public updateStorageUI(usage: { used: number; max: number; percent: number }): void {
-    const bar = document.getElementById('storage-usage-bar');
-    const text = document.getElementById('storage-usage-text');
-    if (!bar || !text) return;
-
-    const usedMB = (usage.used / 1024 / 1024).toFixed(1);
-    const maxMB = (usage.max / 1024 / 1024).toFixed(1);
-
-    text.textContent = `${usedMB} / ${maxMB} MB`;
-    bar.style.width = `${usage.percent}%`;
-
-    bar.classList.remove('bg-primary', 'bg-warning', 'bg-error', 'animate-pulse');
-    text.classList.remove('text-error', 'font-bold');
-
-    if (usage.percent > 95) {
-      bar.classList.add('bg-error', 'animate-pulse');
-      text.classList.add('text-error', 'font-bold');
-    } else if (usage.percent > 80) {
-      bar.classList.add('bg-warning');
-    } else {
-      bar.classList.add('bg-primary');
+  /**
+   * 容量の帯を描き直す（VFS が変わるたび・起動のとき）。段はバイトと数の悪いほう、数は警告以上で文字にも出す。
+   * 数が線を下から越えたときだけ 1 回知らせる（起動が済む前に越えていた線は知らせない。T-0830）。
+   * 投げない（usage が壊れていても、帯を描けないだけ）。決め方は storageIndicator.ts
+   */
+  public updateStorageUI(usage: { used: number; max: number; percent: number; nodes?: unknown }): void {
+    try {
+      const bar = document.getElementById('storage-usage-bar');
+      const text = document.getElementById('storage-usage-text');
+      if (bar && text) renderStorage(bar, text, storageView(usage));
+      const crossing = this.nodeLineNotifier.observe(readNodes(usage));
+      if (crossing && window.AppUI)
+        window.AppUI.notify(crossingMessage(crossing), crossing.line === 'max' ? 'error' : 'warning');
+    } catch (e) {
+      console.warn('[DesktopEnvironment] storage indicator', e);
     }
+  }
+
+  /** 起動が済んだ。これより後に数が線を越えたら知らせる（それまでに越えていた線は知らせない。T-0830） */
+  public armStorageNotices(): void {
+    this.nodeLineNotifier.arm();
   }
 
   public triggerAutoSaveFeedback(): void {
