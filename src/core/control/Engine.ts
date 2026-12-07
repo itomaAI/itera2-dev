@@ -38,6 +38,21 @@ export interface EngineState {
 export const PENDING_LOG = '[Pending] Still running. The result will come in a later turn.';
 
 /**
+ * 文も添付も無い結果に入れる文（モデルに見える。T-1392）。
+ * 頼まれた道具 1 つにつき <tool_output> を 1 つ届ける。投影（buildToolPromptNodes）は log も media も無い枠を
+ * <tool_output> に組まないので、空のまま積むと、その道具の結果だけがモデルに届かない
+ * （空のディレクトリへの list_files で起きた。ゲストの道具が空文字を返したときも同じ）。
+ * 届ける所で文を持たせる。投影の規則は変えない —— 変えると、空の結果が積まれている古いターンに
+ * <tool_output> が増え、もう送った文が変わる。
+ */
+export const NO_OUTPUT_LOG = '[No output] The tool finished and returned nothing.';
+
+/** 文も添付も無い結果に NO_OUTPUT_LOG を持たせる。ほかの欄（ui・trigger_llm・halt_loop など）は変えない */
+export function withVisibleLog(output: ToolResult): ToolResult {
+  return output.log || output.media ? output : { ...output, log: NO_OUTPUT_LOG };
+}
+
+/**
  * ルートのエンジン（OS のチャット）の id。個体の印として使う（T-0903）。
  * LLM の台帳に名乗る名前（LLM_CALLER_ROOT）と同じ値 —— エンジンは台帳に自分の id を名乗る。文字はあちらに 1 つだけ置く。
  */
@@ -731,9 +746,11 @@ export class Engine {
      * 以前は失敗が 1 本あるとターンを ERROR にしていたため、同じ束の成功した結果ごと
      * 文脈から消えていた。失敗は各結果の error（→ status="error"）で伝わる。
      */
-    const deliver = (index: number, output: ToolResult) => {
+    const deliver = (index: number, raw: ToolResult) => {
       // 畳んだあとに返った結果は捨てる。届け先の会話は、もうこのエンジンのものではない
       if (this.disposed) return;
+      // 空の結果も、その道具の <tool_output> として届くようにする（T-1392）
+      const output = withVisibleLog(raw);
       // 本数を減らしてから履歴を更新する。最後の 1 本なら、この更新の変更通知が起床を予約する
       settleOne();
       if (batch > this.closedBatchSerial) {
