@@ -25,15 +25,29 @@ export class TreeView {
   /** 最上位の記号の上書き（appearance.json の rootIcons）。同上。 */
   private rootIcons: RootIcons = DEFAULT_ROOT_ICONS;
 
+  /**
+   * 開いているフォルダのパス。行が無いパスを含んでよい（閉じた親の中で開いていた子は、親を開き直すと一緒に開く）。
+   */
   private expandedPaths: Set<string> = new Set();
+  /** 選ばれているパス。行が無いパスを含んでよい。 */
   private selectedPaths: Set<string> = new Set();
   private lastClickedPath: string | null = null;
+
+  /**
+   * 1 つのフォルダの直下を訊く相手（'' は最上位）。T-1387
+   *
+   * 行が在るのは「祖先が全部開いているノード」だけ（最上位と、開いているフォルダの子）。
+   * 閉じたフォルダの中身は DOM に載せず、開くその時にここへ 1 段だけ訊く。
+   * 以前は全ノードの木を受け取って全部を DOM に載せ（閉じたフォルダは hidden なだけ）、
+   * 3.5 万ノードで起動が 1.4〜2.4 秒止まり、DOM が 18 万要素になっていた（T-1384 の測り）。
+   */
+  private getLevel: (dirPath: string) => TreeNode[];
 
   /**
    * nodeId → 行の <li>。差分更新が行を引くための索引（T-0544）。
    *
    * 以前は `document.querySelector('div[data-path="…"]')` のように属性で引いていた。属性の照合は
-   * DOM 全体の走査で、この木は閉じたフォルダの中身まで DOM に載せているので、写しが大きいほど 1 回が重い。
+   * DOM 全体の走査なので、行が多いほど 1 回が重い。
    * 実測（2026-09-26・Firefox 156・行 22,552）で 1 回 約 7ms。ホストで 1,000 件消すと
    * それだけで 6.9 秒、1,000 件作ると 7.1 秒、画面が止まっていた（Local Bridge の同期のたびに起きる）。
    * 索引で引けば件数に依らない。
@@ -41,14 +55,17 @@ export class TreeView {
    * 引く範囲をこの木に限る役目もある。TreeView はエクスプローラとファイル選択の 2 つが同時に在りうるが、
    * `document` から引くと、相手の木の行を掴むことがあった。
    *
-   * 正は DOM の側。索引は写しなので、引いたら「まだこの木の中に在るか」を確かめてから使う（_rowOf）。
+   * 索引に在るのは、いま DOM に在る行（祖先が全部開いているノード）だけ。行を外すとき（DETACH・フォルダを閉じる）は
+   * 配下ごと索引からも落とす（_forgetSubtree）。それでも写しなので、引いたら「まだこの木の中に在るか」を
+   * 確かめてから使う（_rowOf）。
    */
   private rows: Map<string, HTMLElement> = new Map();
   private rootUl: HTMLElement | null = null;
 
-  constructor(containerEl: HTMLElement, contextMenuEl: HTMLElement | null) {
+  constructor(containerEl: HTMLElement, contextMenuEl: HTMLElement | null, getLevel: (dirPath: string) => TreeNode[]) {
     this.container = containerEl;
     this.contextMenu = contextMenuEl;
+    this.getLevel = getLevel;
 
     this._initGlobalEvents();
     this._initRootDropZone();
@@ -62,7 +79,10 @@ export class TreeView {
   // 1. Initial Render (全描画)
   // ==========================================
 
-  render(treeData: TreeNode[]) {
+  /**
+   * 全部描き直す。最上位を訊き、開いているフォルダ（expandedPaths）にだけ降りる。
+   */
+  render() {
     if (!this.container) return;
 
     this.container.classList.remove(
@@ -84,16 +104,19 @@ export class TreeView {
     rootUl.className = 'tree-root text-sm font-mono text-text-main min-h-full pb-4';
 
     const fragment = document.createDocumentFragment();
-    this._buildInitialTree(fragment, treeData, 0);
+    this._buildLevel(fragment, '', 0);
 
     rootUl.appendChild(fragment);
     this.container.appendChild(rootUl);
   }
 
-  private _buildInitialTree(parentElement: DocumentFragment | HTMLElement, nodes: TreeNode[], indentLevel: number) {
-    // 並びは «見た目» なので、木を組む側（PathResolver）ではなくここで決める。
+  /**
+   * dirPath の直下を訊いて行を作り、parentElement に足す。開いているフォルダには続けて降りる。
+   */
+  private _buildLevel(parentElement: DocumentFragment | HTMLElement, dirPath: string, indentLevel: number) {
+    // 並びは «見た目» なので、木を組む側（VfsService）ではなくここで決める。
     // 渡された配列は他の持ち主のものなので、写しを並べ替える。
-    const ordered = [...nodes].sort((a, b) => compareNodes(a, b, this.sortWeights));
+    const ordered = [...this.getLevel(dirPath)].sort((a, b) => compareNodes(a, b, this.sortWeights));
 
     for (const node of ordered) {
       if (node.name === '.keep') continue;
@@ -110,12 +133,63 @@ export class TreeView {
       );
       parentElement.appendChild(li);
 
-      if (node.kind === 'directory' && node.children && node.children.length > 0) {
-        const childUl = li.querySelector(`#vfs-children-${node.id}`) as HTMLUListElement;
-        if (childUl) {
-          this._buildInitialTree(childUl, node.children, indentLevel + 1);
-        }
+      if (node.kind === 'directory' && this.expandedPaths.has(node.path)) {
+        const childUl = li.querySelector(':scope > ul') as HTMLElement | null;
+        if (childUl) this._buildLevel(childUl, node.path, indentLevel + 1);
       }
+    }
+  }
+
+  /** 行の字下げの段（描いた padding から逆算する。_createNodeElement の式の逆） */
+  private _indentOf(li: HTMLElement): number {
+    const div = li.firstElementChild as HTMLElement | null;
+    const paddingRaw = (div && div.style.paddingLeft) || '8px';
+    return (parseInt(paddingRaw.replace('px', ''), 10) - 8) / 12;
+  }
+
+  /**
+   * フォルダの行を開く: その 1 段を訊いて子の行を作る（開いていた子にはさらに降りる）。
+   * 既に開いているなら何もしない（行が在って開いていれば、子の行は作ってある）。
+   */
+  private _expandRow(li: HTMLElement, path: string) {
+    if (this.expandedPaths.has(path)) return;
+    this.expandedPaths.add(path);
+    const ul = li.querySelector(':scope > ul') as HTMLElement | null;
+    if (ul) {
+      this._clearChildren(ul);
+      this._buildLevel(ul, path, this._indentOf(li) + 1);
+      ul.classList.remove('hidden');
+      ul.classList.add('block');
+    }
+    this._refreshFolderIcon(li, path);
+  }
+
+  /**
+   * フォルダの行を閉じる: 配下の行を DOM から外し、索引からも落とす。
+   * 配下の expandedPaths は残す（親を開き直したとき、開いていた子も一緒に開く）。
+   */
+  private _collapseRow(li: HTMLElement, path: string) {
+    this.expandedPaths.delete(path);
+    const ul = li.querySelector(':scope > ul') as HTMLElement | null;
+    if (ul) {
+      this._clearChildren(ul);
+      ul.classList.remove('block');
+      ul.classList.add('hidden');
+    }
+    this._refreshFolderIcon(li, path);
+  }
+
+  private _clearChildren(ul: HTMLElement) {
+    for (const child of Array.from(ul.children)) this._forgetSubtree(child as HTMLElement);
+    ul.innerHTML = '';
+  }
+
+  /** 開閉が変わったフォルダの記号を決め直す（アイコン欄は子要素を持たない約束なので textContent でよい） */
+  private _refreshFolderIcon(li: HTMLElement, path: string) {
+    const div = li.firstElementChild as HTMLElement | null;
+    const iconSpan = div?.querySelector('span:first-child');
+    if (div && iconSpan) {
+      iconSpan.textContent = this._getIcon(path, 'directory', div.dataset.name || '', div.dataset.mount === '1');
     }
   }
 
@@ -123,8 +197,8 @@ export class TreeView {
   // 2. Surgical DOM Update (差分更新 / 宣言的修復)
   // ==========================================
 
-  // 引数に VfsService と Principal を渡し、必要に応じて自身で全再描画（Re-render）をトリガーできるようにする
-  applyMutations(mutations: any[], getTreeFn: () => TreeNode[]) {
+  // 全部描き直すときは自分で render() する（訊く相手は構築のときに受け取っている）
+  applyMutations(mutations: any[]) {
     if (!this.container) return;
 
     // 全体を描き直すかは、差分を当てる前に決める（当ててから描き直すのは二度手間）。T-0544
@@ -135,6 +209,7 @@ export class TreeView {
     // それ以外（ファイルの増減・変更、新しいディレクトリ、ディレクトリの削除）は差分で足りる。
     // 以前はディレクトリの ATTACH と DETACH のたびに VFS 全体の木を組んで描き直しており、
     // 1 回 0.5〜0.7 秒（行 22,552）かかっていた。
+    // 描き直しても、DOM に載るのは見えている行（祖先が全部開いているノード）の分だけ（T-1387）。
     const detachedIds = new Set<string>();
     for (const m of mutations) if (m.type === 'DETACH') detachedIds.add(m.nodeId);
     const needsFullRender = mutations.some(
@@ -169,8 +244,8 @@ export class TreeView {
         continue;
       } else if (mutation.type === 'ATTACH') {
         if (!mutation.node || mutation.node.flags?.isHidden || mutation.node.name === '.keep') continue;
-        // 新しいディレクトリは空の行として足す（配下はまだ無い）。
-        // 配下を同じ束で作る場合（コピーなど）も、親が先に put されるので親の行が先にできている。
+        // 行を足すのは、親が最上位か、親の行が在って開いているときだけ（_handleNodeAttached）。
+        // 閉じたフォルダの中には足さない —— 開くその時に 1 段を訊くので、そこで出る。
         this._handleNodeAttached(mutation);
       } else if (mutation.type === 'MUTATE') {
         this._handleNodeMutated(mutation);
@@ -178,7 +253,7 @@ export class TreeView {
     }
 
     if (needsFullRender) {
-      this.render(getTreeFn());
+      this.render();
     }
   }
 
@@ -221,7 +296,9 @@ export class TreeView {
       parentUl = this.rootUl && this.container.contains(this.rootUl) ? this.rootUl : null;
     } else {
       const parentLi = this._rowOf(mutation.node.parentId);
-      if (parentLi) {
+      // 親が閉じていれば行を作らない（閉じたフォルダの中身は DOM に載せない。開くときに訊く）
+      const parentPath = (parentLi?.firstElementChild as HTMLElement | null)?.dataset.path;
+      if (parentLi && parentPath !== undefined && this.expandedPaths.has(parentPath)) {
         parentUl = parentLi.querySelector(':scope > ul');
         const parentDiv = parentLi.firstElementChild as HTMLElement | null;
         if (parentDiv) {
@@ -251,6 +328,13 @@ export class TreeView {
     );
 
     this._insertSorted(parentUl, newLi);
+
+    // 開いているパスにフォルダが現れたら（同じパスに作り直されたなど）、中身も 1 段訊いて行にする。
+    // そうしないと「開いている印のまま子の行が無い」行ができる。
+    if (mutation.node.kind === 'directory' && this.expandedPaths.has(mutation.path)) {
+      const ul = newLi.querySelector(':scope > ul') as HTMLElement | null;
+      if (ul) this._buildLevel(ul, mutation.path, indentLevel + 1);
+    }
   }
 
   private _handleNodeMutated(mutation: any) {
@@ -515,44 +599,49 @@ export class TreeView {
   /**
    * 指定パスをツリーの上で見える状態にし、選択して画面内に入れる。
    *
-   * 祖先を expandedPaths に足して開き、対象がディレクトリならそれも開く。
-   * 木は全ノードが DOM に載っている（閉じたフォルダは hidden なだけ）ので描き直しはしない。
+   * 対象の行はまだ無いことがある（閉じたフォルダの中身は DOM に載せない）。そこで先に、最上位から 1 段ずつ訊いて
+   * 名前を辿り、在るかを確かめる。在れば祖先を上から順に開いて行を作り（対象がディレクトリならそれも開く）、選択する。
    * 'open' / 'select' は発火しない —— 利用者の操作ではなく外（API・道具）からの指示なので、
    * ここからアプリを起動したり選択の通知を出したりはしない。
    *
-   * @returns 対象が木に無ければ false（何も変えない）
+   * @returns 対象が VFS に無い（または行にならない）なら false（何も変えない）
    */
   reveal(path: string): boolean {
-    const target = this.container.querySelector(`div[data-path="${path}"]`) as HTMLElement | null;
-    if (!target) return false;
+    if (!this.rootUl || !this.container.contains(this.rootUl)) return false;
+    const segments = path.split('/').filter((x) => x !== '');
+    if (segments.length === 0) return false;
 
-    const segments = path.split('/');
-    const toOpen: string[] = [];
-    for (let i = 1; i < segments.length; i++) toOpen.push(segments.slice(0, i).join('/'));
-    if (target.dataset.kind === 'directory') toOpen.push(path);
+    // 1. 在るかを確かめる（ここまでは何も変えない）
+    const chain: TreeNode[] = [];
+    let dirPath = '';
+    for (let i = 0; i < segments.length; i++) {
+      const found = this.getLevel(dirPath).find((n) => n.name === segments[i]);
+      if (!found || found.name === '.keep') return false;
+      if (i < segments.length - 1 && found.kind !== 'directory') return false;
+      chain.push(found);
+      dirPath = found.path;
+    }
+    const target = chain[chain.length - 1];
 
-    for (const p of toOpen) {
-      const div = this.container.querySelector(`div[data-path="${p}"]`) as HTMLElement | null;
-      if (!div) continue;
-      this.expandedPaths.add(p);
-      const ul = div.parentElement?.querySelector('ul');
-      if (ul) {
-        ul.classList.remove('hidden');
-        ul.classList.add('block');
-      }
-      const iconSpan = div.querySelector('span:first-child');
-      if (iconSpan) {
-        iconSpan.textContent = this._getIcon(p, 'directory', div.dataset.name || '', div.dataset.mount === '1');
-      }
+    // 2. 祖先を上から順に開く。開くと次の段の行ができる
+    const toOpen = chain.slice(0, -1);
+    if (target.kind === 'directory') toOpen.push(target);
+    for (const n of toOpen) {
+      const li = this._rowOf(n.id);
+      if (li) this._expandRow(li, n.path);
+      else this.expandedPaths.add(n.path);
     }
 
+    const targetLi = this._rowOf(target.id);
+    const targetDiv = targetLi ? (targetLi.firstElementChild as HTMLElement | null) : null;
+
     this.selectedPaths.clear();
-    this.selectedPaths.add(path);
-    this.lastClickedPath = path;
+    this.selectedPaths.add(target.path);
+    this.lastClickedPath = target.path;
     this._updateSelectionUI();
 
-    if (typeof (target as any).scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'center' });
+    if (targetDiv && typeof (targetDiv as any).scrollIntoView === 'function') {
+      targetDiv.scrollIntoView({ block: 'center' });
     }
     return true;
   }
@@ -619,26 +708,11 @@ export class TreeView {
       const li = (e.currentTarget as HTMLElement).parentElement;
       if (!li) return;
 
-      const ul = li.querySelector('ul');
-      const isExpanded = this.expandedPaths.has(path);
-
-      if (isExpanded) {
-        this.expandedPaths.delete(path);
-      } else {
-        this.expandedPaths.add(path);
-      }
-
-      if (ul) {
-        ul.classList.toggle('hidden');
-        const iconSpan = (e.currentTarget as HTMLElement).querySelector('span:first-child');
-        if (iconSpan) {
-          // 開閉のたびにアイコンを決め直すので、規則は _getIcon に一本化する。
-          // 同期の印は名前の右（別の span）にあるため、ここで消える心配は無い。
-          // アイコン欄は子要素を持たない約束なので textContent でよい。
-          const target = e.currentTarget as HTMLElement;
-          iconSpan.textContent = this._getIcon(path, kind, target.dataset.name || '', target.dataset.mount === '1');
-        }
-      }
+      // 開く ＝ その 1 段を訊いて行を作る。閉じる ＝ 配下の行を外す（_expandRow / _collapseRow）。
+      // 開閉のたびにアイコンを決め直すので、規則は _getIcon に一本化する。
+      // 同期の印は名前の右（別の span）にあるため、ここで消える心配は無い。
+      if (this.expandedPaths.has(path)) this._collapseRow(li, path);
+      else this._expandRow(li, path);
     } else {
       if (this.events['open']) this.events['open'](path);
     }

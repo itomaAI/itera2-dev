@@ -55,7 +55,10 @@ export class Explorer {
 
     this._initElements();
 
-    this.treeView = new TreeView(this.els.CONTAINER!, this.els.CONTEXT_MENU!);
+    // 木は 1 段ずつ訊く（開いたフォルダだけ描く・T-1387）。権限は描くその時の主体で見る
+    this.treeView = new TreeView(this.els.CONTAINER!, this.els.CONTEXT_MENU!, (dirPath) =>
+      this.vfs.getTreeLevel(this.getActivePrincipal(), dirPath),
+    );
 
     this._bindVFS();
     this._bindTreeEvents();
@@ -76,13 +79,13 @@ export class Explorer {
    */
   public setSortWeights(weights?: Record<string, number> | null): void {
     if (!this.treeView.setSortWeights(weights)) return;
-    this.treeView.render(this.vfs.getTree(this.getActivePrincipal()));
+    this.treeView.render();
   }
 
   /** 最上位の記号の上書き（appearance.json の rootIcons）。並びと同じく、変わったときだけ描き直す。 */
   public setRootIcons(icons?: Record<string, string> | null): void {
     if (!this.treeView.setRootIcons(icons)) return;
-    this.treeView.render(this.vfs.getTree(this.getActivePrincipal()));
+    this.treeView.render();
   }
 
   on(event: string, callback: Function): void {
@@ -96,11 +99,11 @@ export class Explorer {
   }
 
   private _bindVFS(): void {
-    this.treeView.render(this.vfs.getTree(this.getActivePrincipal()));
+    this.treeView.render();
 
     this.eventBus.subscribe((mutations) => {
-      // Mutation 配列と、再描画が必要になった際に最新のツリーを取得する関数を渡す
-      this.treeView.applyMutations(mutations, () => this.vfs.getTree(this.getActivePrincipal()));
+      // 全部描き直すかは TreeView が決め、描き直すときは自分で 1 段ずつ訊く
+      this.treeView.applyMutations(mutations);
     });
   }
 
