@@ -454,6 +454,62 @@ export class VfsService {
     return filtered;
   }
 
+  /**
+   * 1 つのフォルダの直下だけを返す（`children` は付けない）。`path === ''` は最上位（T-1387）。
+   *
+   * エクスプローラの木は、祖先が全部開いているノードだけを行にする。1 段の中身は、見せるその時にここへ訊く。
+   * 以前は getTree で全ノードの木を組んで渡していたので、閉じたフォルダの中身まで組み・描いていた
+   * （3.5 万ノードで起動が 1.4〜2.4 秒止まり、DOM が 18 万要素）。
+   *
+   * 答えは getTree の同じ場所と同じにする:
+   *   - 読めないノードは返さない（_filterTreeByPermission と同じ判定）。getTree は読めないノードの部分木ごと
+   *     落とすので、訊かれたフォルダ自身か祖先が読めなければ空を返す
+   *   - isMountPoint / isVirtual は getTree と同じ意味。getTree は親から伝えているが、マウントは最長前置一致なので
+   *     子のパスで findProviderForPath を引いても同じ答えになる（ルート以外のマウントの配下なら、より深い一致も
+   *     ルート以外である）
+   *   - 隠しノードは getTree（buildTree）と同じく落とさない。並びも buildTree と同じ（表示の並びは TreeView が決める）
+   * 無いパス・ファイルを指したときは空を返す（木を描く途中で投げない。行が古いだけのことがある）。
+   */
+  getTreeLevel(principal: Principal, path: string = ''): TreeNode[] {
+    const dirPath = this.pathResolver.normalizePath(path);
+    const dirId = this.pathResolver.getIdByPath(dirPath);
+    if (dirId === undefined) return [];
+
+    if (dirId !== null) {
+      const dirNode = this.nodeStore.getNode(dirId);
+      if (!dirNode || dirNode.kind !== 'directory') return [];
+      if (principal.type !== 'system') {
+        let cur: VfsNode | undefined = dirNode;
+        while (cur) {
+          if (!this.auth.hasPermission(principal, cur, 'read')) return [];
+          cur = cur.parentId === null ? undefined : this.nodeStore.getNode(cur.parentId);
+        }
+      }
+    }
+
+    const level: TreeNode[] = this.nodeStore.getChildren(dirId).map((node) => ({
+      id: node.id,
+      name: node.name,
+      path: dirPath ? `${dirPath}/${node.name}` : node.name,
+      kind: node.kind,
+      meta: node.meta,
+    }));
+    level.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    const filtered = this._filterTreeByPermission(principal, level);
+
+    if (this.providerManager) {
+      for (const node of filtered) {
+        if (this.providerManager.isMountPoint(node.path)) node.isMountPoint = true;
+        const info = this.providerManager.findProviderForPath(node.path);
+        if (info && info.mountPath !== '') node.isVirtual = true;
+      }
+    }
+    return filtered;
+  }
+
   getSyncState(principal: Principal, path: string = ''): SyncStateTree {
     const rootPath = this.pathResolver.normalizePath(path);
     const rootId = this.pathResolver.getIdByPath(rootPath);

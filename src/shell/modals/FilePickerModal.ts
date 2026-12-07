@@ -204,7 +204,11 @@ export class FilePickerModal {
     document.body.appendChild(this.overlay);
 
     // TreeViewのインスタンス化 (ContextMenuは不要なので null を渡す)
-    this.treeView = new TreeView(this.treeContainer, null);
+    // 木は 1 段ずつ訊く（Explorer と同じ・T-1387）。この窓は木に手を入れずに渡していたので、絞りは無い
+    // （何を選べるかは isSelectableForPicker が選ぶときに決める）
+    this.treeView = new TreeView(this.treeContainer, null, (dirPath) =>
+      this.vfs.getTreeLevel(this.getActivePrincipal(), dirPath),
+    );
 
     // ディレクトリはクリックしても 'open' を出さない（開閉するだけ）ため、
     // 種類を問わず発火する 'select' で受ける。ファイルもこれで拾える。
@@ -317,7 +321,7 @@ export class FilePickerModal {
     this._updateSaveState();
 
     if (this.treeView) {
-      this.treeView.render(this.vfs.getTree(this.getActivePrincipal()));
+      this.treeView.render();
     }
 
     this.overlay?.classList.remove('hidden');
@@ -377,7 +381,7 @@ export class FilePickerModal {
 
     // ツリーの最新状態を描画
     if (this.treeView) {
-      this.treeView.render(this.vfs.getTree(this.getActivePrincipal()));
+      this.treeView.render();
     }
 
     this.overlay?.classList.remove('hidden');

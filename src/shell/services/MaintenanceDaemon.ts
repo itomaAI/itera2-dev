@@ -6,29 +6,16 @@
 import type { ProcessManager } from '../windowing/ProcessManager';
 import { OS_MOVER } from '../windowing/processGate';
 import type { SystemLogger } from '../../core/state/SystemLogger';
-import type { VfsService } from '../../core/vfs/VfsService';
-import type { NodeStore } from '../../core/vfs/NodeStore';
 import type { AppRegistry } from '../../core/sys/AppRegistry';
-import { SYSTEM_PRINCIPAL } from '../../core/vfs/types';
 
 export class MaintenanceDaemon {
   private processManager: ProcessManager;
   private logger: SystemLogger;
-  private vfs: VfsService;
-  private nodeStore: NodeStore;
   private appRegistry: AppRegistry;
 
-  constructor(
-    processManager: ProcessManager,
-    logger: SystemLogger,
-    vfs: VfsService,
-    nodeStore: NodeStore,
-    appRegistry: AppRegistry,
-  ) {
+  constructor(processManager: ProcessManager, logger: SystemLogger, appRegistry: AppRegistry) {
     this.processManager = processManager;
     this.logger = logger;
-    this.vfs = vfs;
-    this.nodeStore = nodeStore;
     this.appRegistry = appRegistry;
   }
 
@@ -76,19 +63,9 @@ export class MaintenanceDaemon {
         purged = await this.logger.purgeOldLogs(7);
       }
 
-      // Metadata Auto Backup
-      if (this.nodeStore && this.vfs) {
-        const indexJson = this.nodeStore.exportIndex();
-
-        if (!this.vfs.exists(SYSTEM_PRINCIPAL, 'system/backups')) {
-          await this.vfs.mkdir(SYSTEM_PRINCIPAL, 'system/backups');
-        }
-
-        await this.vfs.writeFile(SYSTEM_PRINCIPAL, 'system/backups/index_auto_backup.json', indexJson, {
-          overwrite: true,
-          system: true,
-        });
-      }
+      // 索引の控え（system/backups/index_auto_backup.json）は書かない（T-1390）。
+      // 起動のたびに全ノードを 1 本の JSON にして VFS に書いていたが、読み戻す所が無く、
+      // VFS の中に置くので索引が消えたときには読めなかった。手の書き出しと復元はシステム画面に在る。
 
       if (purged > 0) {
         console.log(`[MaintenanceDaemon] Daily maintenance completed. Purged ${purged} old logs.`);

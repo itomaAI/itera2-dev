@@ -259,7 +259,7 @@ export class SystemBootstrapper {
     const themeService = new ThemeService(configManager, vfs);
     // UI の言語（appearance.locale）。英語はホストにあり、VFS の言語ファイルを上に重ねる（P-0046 / T-0545）
     const localeService = new LocaleService(configManager, vfs, eventBus, { layers: localeLayers });
-    const maintenanceDaemon = new MaintenanceDaemon(processManager, logger, vfs, nodeStore, appRegistry);
+    const maintenanceDaemon = new MaintenanceDaemon(processManager, logger, appRegistry);
 
     const desktop = new DesktopEnvironment(
       vfs,
@@ -473,6 +473,9 @@ export class SystemBootstrapper {
     desktop.panels.explorer.setRootIcons(
       rootIconsFor(configManager.paths().agent.home, configManager.get('appearance')?.rootIcons),
     );
+    // 木を描くのは、並びと記号を渡したこの後の 1 回だけ（T-1387）。
+    // 以前は Explorer が構築のときに既定の並び・記号で描き、ここで記号（✨）が足されてもう一度全部描いていた
+    desktop.panels.explorer.start();
     configManager.onUpdate((config) => {
       if (desktop.panels.chat.setHiddenEventTypes(config.preferences?.hiddenEventTypes)) {
         desktop.panels.chat.renderHistory(history.get());
