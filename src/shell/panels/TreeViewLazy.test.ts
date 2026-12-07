@@ -205,6 +205,17 @@ describe('TreeView: 開いたフォルダだけ描く（T-1387）', () => {
     for (const p of ['data', 'data/a', 'data/a/deep']) expect(iconOf(container, p)).toBe('📂');
   });
 
+  it('reveal: 既に開いている祖先は開き直さない（行を作り直さず、在るかを確かめる分しか訊かない）', () => {
+    const { view, container, asked } = setup();
+    click(container, 'data');
+    click(container, 'data/a');
+    const before = rowEl(container, 'data/a/x.txt');
+    asked.length = 0;
+    expect(view.reveal('data/a/x.txt')).toBe(true);
+    expect(asked).toEqual(['', 'data', 'data/a']);
+    expect(rowEl(container, 'data/a/x.txt')).toBe(before);
+  });
+
   it('reveal: VFS に無いパス（途中まで在る・途中がファイル）は false で、何も変えない', () => {
     const { view, container } = setup();
     click(container, 'c.md');
