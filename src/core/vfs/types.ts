@@ -219,6 +219,17 @@ export interface ListOptions {
   recursive?: boolean;
   detail?: boolean;
   ignoreHidden?: boolean;
+  /**
+   * ファイル名の模様（T-1389）。`*` だけが特別（0 字以上の任意の字）。大文字と小文字は区別しない。
+   * 指定すると、名前がどれかに当たるファイルだけを返す（フォルダは返さない。recursive なら中は歩く）。例 `'*.md'`・`['*.md', '*.txt']`
+   */
+  name?: string | string[];
+  /** 歩かない部分木（VFS のパス。そのパス自身と、その下の全部）。無いパスでもエラーにしない（T-1389） */
+  exclude?: string | string[];
+  /** 並び（T-1389）。既定 'path'（今までの並び）。'updatedAt' は更新の新しい順（同じ時刻はパスの順） */
+  orderBy?: 'path' | 'updatedAt';
+  /** 並べた後の先頭 n 件（正の整数。T-1389） */
+  limit?: number;
 }
 
 /**
