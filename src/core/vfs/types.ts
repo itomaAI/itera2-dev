@@ -221,6 +221,20 @@ export interface ListOptions {
   ignoreHidden?: boolean;
 }
 
+/**
+ * VfsService.listEntries の 1 件（T-1389）。ホストの中の呼び手（コマンドパレットなど）が、
+ * 全部を列挙するときに flags・acl の写しを作らずに済ませるための軽い形。ゲストには出さない。
+ */
+export interface VfsListEntry {
+  id: string;
+  path: string;
+  name: string;
+  kind: 'file' | 'directory';
+  size: number;
+  updatedAt: number;
+  syncState?: 'synced' | 'stub';
+}
+
 export interface ReadOptions {
   bypassFetch?: boolean;
   encoding?: 'binary' | 'base64' | 'dataurl' | 'utf8';

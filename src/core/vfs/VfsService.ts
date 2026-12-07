@@ -8,6 +8,7 @@ import {
   type VfsNode,
   type VfsNodeMeta,
   type VfsStat,
+  type VfsListEntry,
   type ListOptions,
   type ReadOptions,
   type WriteOptions,
@@ -243,7 +244,48 @@ export class VfsService {
   }
 
   listFiles(principal: Principal, options: ListOptions & { path?: string } = {}): (string | VfsStat)[] {
-    const rootPath = this.pathResolver.normalizePath(options.path || '');
+    const root = this._listRoot(principal, options.path);
+    if (root.file) return options.detail ? [this.stat(principal, root.path)] : [root.path];
+    if (options.detail)
+      return this._listWalk(
+        principal,
+        root,
+        options,
+        (node, p) => this._listEntry(node, p),
+        (s) => s.path,
+      );
+    return this._listWalk(
+      principal,
+      root,
+      options,
+      (_node, p) => p,
+      (p) => p,
+    );
+  }
+
+  /**
+   * ホストの中の呼び手のための軽い列挙（T-1389）。ゲストには出さない（`fs:list` は listFiles）。
+   * 歩き方・隠し・権限・並び・ファイルを指したとき・無いパスは listFiles と同じで、1 件が VfsStat でなく
+   * 7 欄の VfsListEntry になる（flags・acl の写しを作らない）。`detail` は見ない。
+   */
+  listEntries(principal: Principal, options: Omit<ListOptions, 'detail'> & { path?: string } = {}): VfsListEntry[] {
+    const make = (node: VfsNode, path: string): VfsListEntry => ({
+      id: node.id,
+      path,
+      name: node.name,
+      kind: node.kind,
+      size: node.meta.size,
+      updatedAt: node.meta.updatedAt,
+      syncState: node.meta.syncState,
+    });
+    const root = this._listRoot(principal, options.path);
+    if (root.file) return [make(root.file, root.path)];
+    return this._listWalk(principal, root, options, make, (e) => e.path);
+  }
+
+  /** 列挙の根: 無ければ ENOENT、読めなければ EACCES。ファイルなら file にそのノード */
+  private _listRoot(principal: Principal, path?: string): { path: string; id: string | null; file?: VfsNode } {
+    const rootPath = this.pathResolver.normalizePath(path || '');
     const rootId = this.pathResolver.getIdByPath(rootPath);
 
     if (rootId === undefined) throw new VfsError('ENOENT', `Path not found: ${rootPath}`);
@@ -251,15 +293,26 @@ export class VfsService {
 
     if (rootId !== null) {
       const rootNode = this.nodeStore.getNode(rootId)!;
-      if (rootNode.kind === 'file') {
-        return options.detail ? [this.stat(principal, rootPath)] : [rootPath];
-      }
+      if (rootNode.kind === 'file') return { path: rootPath, id: rootId, file: rootNode };
     }
+    return { path: rootPath, id: rootId };
+  }
 
-    // 歩きながらパスを作る（親のパス＋名前）。1 件ごとに根まで遡る getPathById は呼ばない（T-1389）。
-    // 根のパスは normalizePath した名前の並びで、getIdByPath がその名前で辿ったものなので getPathById(rootId) と同じ。
-    const { recursive, detail, ignoreHidden } = options;
-    const items: (string | VfsStat)[] = [];
+  /**
+   * 根の下を歩いて 1 件ずつ make で作り、パスの順に並べる。
+   *
+   * 歩きながらパスを作る（親のパス＋名前）。1 件ごとに根まで遡る getPathById は呼ばない（T-1389）。
+   * 根のパスは normalizePath した名前の並びで、getIdByPath がその名前で辿ったものなので getPathById(rootId) と同じ。
+   */
+  private _listWalk<T>(
+    principal: Principal,
+    root: { path: string; id: string | null },
+    options: ListOptions,
+    make: (node: VfsNode, path: string) => T,
+    pathOf: (item: T) => string,
+  ): T[] {
+    const { recursive, ignoreHidden } = options;
+    const items: T[] = [];
     const walk = (parentId: string | null, parentPath: string) => {
       for (const node of this.nodeStore.getChildren(parentId)) {
         // isHidden は常に飛ばす。ignoreHidden は名前が '.' で始まる物も飛ばす（どちらも下は歩かない）
@@ -268,18 +321,16 @@ export class VfsService {
         if (!this.auth.hasPermission(principal, node, 'read')) continue;
 
         const p = parentPath ? `${parentPath}/${node.name}` : node.name;
-        items.push(detail ? this._listEntry(node, p) : p);
+        items.push(make(node, p));
         if (node.kind === 'directory' && recursive) walk(node.id, p);
       }
     };
-    walk(rootId, rootPath);
+    walk(root.id, root.path);
 
     // 並びは今までと同じ String#localeCompare（既定のロケール）。localeCompare は呼ぶたびに比べる規則を作り直すので、
     // 同じ規則（引数なしの Intl.Collator）を 1 つ作って使い回す。Array#sort は安定で、入れる順（歩く順）も前と同じ。
     const compare = new Intl.Collator().compare;
-    if (detail) (items as VfsStat[]).sort((a, b) => compare(a.path, b.path));
-    else (items as string[]).sort(compare);
-    return items;
+    return items.sort((a, b) => compare(pathOf(a), pathOf(b)));
   }
 
   /**
