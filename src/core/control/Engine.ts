@@ -47,6 +47,12 @@ export const PENDING_LOG = '[Pending] Still running. The result will come in a l
  */
 export const NO_OUTPUT_LOG = '[No output] The tool finished and returned nothing.';
 
+/**
+ * 終わっていないターン（T-1396）が何回続いたら、起こすのをやめるか。
+ * 数えるのは、知らせのほかに起こす理由が無かったターンだけ（道具の結果で続いたターンは数えない）。
+ */
+export const UNFINISHED_TURN_LIMIT = 3;
+
 /** 文も添付も無い結果に NO_OUTPUT_LOG を持たせる。ほかの欄（ui・trigger_llm・halt_loop など）は変えない */
 export function withVisibleLog(output: ToolResult): ToolResult {
   return output.log || output.media ? output : { ...output, log: NO_OUTPUT_LOG };
@@ -133,6 +139,10 @@ export class Engine {
    * モデルが一度読んだターンは、あとから変わらない（時間の順序を壊さない）。T-0326
    */
   private closedBatchSerial: number = 0;
+  /** 終わっていないターン（終端タグが無い・走らせる道具の無い yield）が、知らせだけを理由に続いた回数（T-1396） */
+  private unfinishedStreak: number = 0;
+  /** 投げた道具のうち、結果がまだ届いていない本数（束をまたいで数える。閉じた束の遅い結果も含む。T-1396） */
+  private undeliveredResults: number = 0;
   /** 連続実行の上限に達して停止中か。解除は利用者の発言（と明示的なタスク要求）だけ。 */
   private haltedByToolCap: boolean = false;
   /** ユーザーが明示的に停止を要求したか（デバウンス待機中・ツール実行中の停止を成立させるため） */
@@ -242,6 +252,7 @@ export class Engine {
       if (payload.type === 'append') {
         if (turn.role === 'user' || Engine.isSystemTask(turn)) {
           this.continuousToolCount = 0;
+          this.unfinishedStreak = 0;
           // 上限による停止も、ここで一緒に解除する。
           // 【重要】この解除は下の _schedulePing() より前に置くこと。
           // 後ろに置くと、解除した本人のターンでは起床できない。
@@ -582,6 +593,28 @@ export class Engine {
       // 実行はされず、ToolRegistry が「閉じていない」という失敗の結果を返す。ここで黙って落とすと、
       // 閉じ忘れた memo が後ろのタグを中身として飲み込んだことが、モデルに伝わらない
       const validActions = actions.filter((a) => !a.closed || !NOTE_TAGS.has(a.type));
+
+      // 終わっていないターン（T-1396）: 終端タグが 1 つも無い、または走らせる道具の無い <yield />。
+      // 知らせを置いて、もう 1 度書かせる（以前はここで黙って止まった —— タグの外の文だけを書くモデルは、警告を読まないまま止まっていた）。
+      // 道具が 1 本も無ければ、この知らせ自身が起こす。道具が在れば、束が返りきった所で決める（_dispatchActions）
+      const unfinished = Engine.unfinishedTurnNotice(
+        actions,
+        validActions.map((a) => a.type),
+        this.undeliveredResults > 0,
+      );
+      if (unfinished === null) {
+        this.unfinishedStreak = 0;
+      } else {
+        const wakes = validActions.length === 0 && this._countUnfinishedTurn();
+        const noticeTurn = this.state.history.append('system', unfinished, {
+          type: TurnType.ERROR,
+          trigger_llm: wakes,
+        });
+        this._emit('turn_end', { role: 'system', turn: noticeTurn });
+        if (validActions.length === 0 && !wakes) this._placeUnfinishedAlert();
+        // 起こす知らせを積んだ: loop_stop は出さない。この回の finally が評価を予約し、次の回が始まる
+        if (wakes) this.continuousToolCount++;
+      }
       // 警告の turn_end の聞き手の中で止められた: 束を作らない
       throwIfStopped();
       this.generating = false;
@@ -589,8 +622,8 @@ export class Engine {
       if (validActions.length > 0) {
         this.continuousToolCount++;
         // 枠の turn_end の聞き手・最初の道具の execute の中で止められたら、知らせは finally が出す
-        this._dispatchActions(validActions);
-      } else {
+        this._dispatchActions(validActions, unfinished !== null);
+      } else if (unfinished === null || this.unfinishedStreak >= UNFINISHED_TURN_LIMIT) {
         this.continuousToolCount = 0;
         this._emit('loop_stop', { reason: 'idle' });
       }
@@ -662,7 +695,62 @@ export class Engine {
     ].join('\n');
   }
 
-  private _dispatchActions(actions: ParsedAction[]): void {
+  /**
+   * 終わっていないターンへの知らせ（T-1396）。終わっていれば null。文言は英語（LLM に読ませる文。itera2 系とミャク楽で共通）
+   *
+   *   - 終端タグが 1 つも無い: ターンは終わっていない。閉じたタグは実行した、と伝えて、終えるように求める。
+   *   - 終端が <yield /> で、ほかに投げるものが無い: <yield /> は頼んだ道具を走らせるためのタグ。道具を頼むか、
+   *     することが無ければ <finish /> を、と伝える。前に頼んだ道具の結果がまだ届いていない間は、それを待つ <yield /> なので何も言わない。
+   *
+   * @param dispatched 投げるタグの名前（書き留めるだけの memo・plan は入らない。終端タグ自身は入る）
+   * @param resultsOnTheWay 前のターンで頼んだ道具の結果が、まだ届いていないか
+   */
+  static unfinishedTurnNotice(
+    actions: { terminalTag?: string | null },
+    dispatched: string[],
+    resultsOnTheWay: boolean,
+  ): string | null {
+    if (!actions.terminalTag) {
+      return [
+        `<system type="syntax_warning">`,
+        `Your last turn did not end with a terminal tag (<yield />, <breathe />, <ask>...</ask> or <finish />), so it is not finished. ${dispatched.length ? 'The closed tags in it were carried out as usual.' : 'Nothing in it could be carried out.'}`,
+        `Finish it in this turn: request what is still needed and end with <yield />, or end with <finish /> if nothing is left to do.`,
+        `</system>`,
+      ].join('\n');
+    }
+    if (actions.terminalTag === 'yield' && !resultsOnTheWay && dispatched.every((name) => name === 'yield')) {
+      return [
+        `<system type="syntax_warning">`,
+        `Your last turn ended with <yield />, but it requested no tool. <yield /> hands the turn over so that the tools you requested run, and there was nothing to run.`,
+        `If something needs doing, request the tool and then <yield />. If there is nothing to do, end with <finish />.`,
+        `</system>`,
+      ].join('\n');
+    }
+    return null;
+  }
+
+  /** 知らせだけを理由に続くターンを 1 つ数える。まだ起こしてよければ true（T-1396） */
+  private _countUnfinishedTurn(): boolean {
+    this.unfinishedStreak++;
+    return this.unfinishedStreak < UNFINISHED_TURN_LIMIT;
+  }
+
+  /** 続きすぎたので起こすのをやめた、と 1 度だけ伝える（利用者にも見える。次の発言で解ける。T-1396） */
+  private _placeUnfinishedAlert(): void {
+    if (this.unfinishedStreak !== UNFINISHED_TURN_LIMIT) return;
+    const alertTurn = this.state.history.append(
+      'system',
+      `<event type="system_alert">\nSystem Alert: ${UNFINISHED_TURN_LIMIT} turns in a row were not finished (no terminal tag, or a <yield /> with nothing to run). Auto-trigger paused.\nSend a message in this chat to resume.\n</event>`,
+      { type: TurnType.ERROR, trigger_llm: false },
+    );
+    this._emit('turn_end', { role: 'system', turn: alertTurn });
+  }
+
+  /**
+   * @param unfinished このターンは終わっていない（知らせを積んである）。束が返りきったとき、結果に起こすものが無ければ
+   *                   知らせを理由に起こす（T-1396）
+   */
+  private _dispatchActions(actions: ParsedAction[], unfinished: boolean = false): void {
     // 【重要】このメソッドは await されずに呼ばれるため、実際にツールが動き出す頃には
     // _ping() の finally が this.abortController = null を実行済みになっている。
     // そのため this.abortController を後から参照する中断チェックは常に無効(undefined)だった。
@@ -696,6 +784,11 @@ export class Engine {
     // 世代（batchSerial）は stop() で見捨てた束の遅い結果を数えないため
     const batch = ++this.batchSerial;
     this.outstandingTools = actions.length;
+    this.undeliveredResults += actions.length;
+    /** 1 本の結果が届いた（または走らせなかった）。束をまたいで数える */
+    const returnedOne = () => {
+      this.undeliveredResults = Math.max(0, this.undeliveredResults - 1);
+    };
     const record = { serial: batch, names: actions.map((a) => a.type), started: actions.map(() => false) };
     this.lastBatch = record;
     /** 1 本返った（または走らせなかった）。この束のものなら本数を減らす */
@@ -733,7 +826,24 @@ export class Engine {
       if (hasError) return true;
       return isHalted ? false : willTrigger;
     };
-    const calcTurnTrigger = () => triggerOf(combinedResults.map((r) => r.output));
+    /** 終わっていないターンの束が返りきったとき、知らせを理由に起こすか（1 度だけ決める）。T-1396 */
+    let wakeForUnfinished: boolean | null = null;
+    const calcTurnTrigger = () => {
+      const outputs = combinedResults.map((r) => r.output);
+      const natural = triggerOf(outputs);
+      if (!unfinished || outputs.some((o) => o.pending)) return natural;
+      if (wakeForUnfinished === null) {
+        if (natural || outputs.some((o) => o.halt_loop === true)) {
+          // 結果が自分で起こした（または止めた）。知らせはその回に一緒に読まれる
+          this.unfinishedStreak = 0;
+          wakeForUnfinished = false;
+        } else {
+          wakeForUnfinished = this._countUnfinishedTurn();
+          if (!wakeForUnfinished) this._placeUnfinishedAlert();
+        }
+      }
+      return natural || wakeForUnfinished;
+    };
 
     /**
      * 返った結果を届ける。束が開いていれば枠を埋める。
@@ -751,6 +861,7 @@ export class Engine {
       if (this.disposed) return;
       // 空の結果も、その道具の <tool_output> として届くようにする（T-1392）
       const output = withVisibleLog(raw);
+      returnedOne();
       // 本数を減らしてから履歴を更新する。最後の 1 本なら、この更新の変更通知が起床を予約する
       settleOne();
       if (batch > this.closedBatchSerial) {
@@ -798,6 +909,7 @@ export class Engine {
       // 待機中に止められた束の道具は始めない。見るのは束の世代（stop() が見捨てた束か。T-0918）。
       // 回の中で止めた場合は、捕捉済みの signal も aborted
       if (batch <= this.stoppedBatchSerial || signal?.aborted || this.disposed) {
+        returnedOne();
         settleOne();
         return;
       }
