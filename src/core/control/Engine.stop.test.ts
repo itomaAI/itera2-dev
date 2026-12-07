@@ -17,7 +17,8 @@ import { Translator } from '../cognitive/Translator';
 
 const GAP = 25;
 const FIRST = ['<memo>hello', ' world</memo>\n', '<write path="out.txt">', 'probe', '</write>\n', '<yield />'];
-const SECOND = ['<memo>again</memo>'];
+// 2 回目の生成は、道具を投げずに終える（終端タグの無いターンは、続きを求められて終わらない。T-1396）
+const SECOND = ['<memo>again</memo>\n<finish />'];
 
 type AdapterKind = 'throw' | 'silent';
 
@@ -378,8 +379,9 @@ describe('止めた束の、まだ始まっていない道具', () => {
       }, 0);
     });
     await h.go();
-    expect(h.tools.execute.mock.calls.map((c: any) => c[0].type)).toEqual(['write']);
-    // 発言では起きる（2 回目の生成は道具を投げない）
+    // 見捨てた束の report・yield は始まっていない（finish は 2 回目の生成のもの）
+    expect(h.tools.execute.mock.calls.map((c: any) => c[0].type)).toEqual(['write', 'finish']);
+    // 発言では起きる（2 回目の生成は finish で終える）
     expect(h.llm.generateStream).toHaveBeenCalledTimes(2);
   });
 
@@ -394,7 +396,8 @@ describe('止めた束の、まだ始まっていない道具', () => {
       }, 0);
     });
     await h.go();
-    expect(h.tools.execute.mock.calls.map((c: any) => c[0].type)).toEqual(['write']);
+    // 見捨てた束の report・yield は始まっていない（finish は、知らせで起きた 2 回目の生成のもの）
+    expect(h.tools.execute.mock.calls.map((c: any) => c[0].type)).toEqual(['write', 'finish']);
   });
 });
 describe('生成の回の中の dispose', () => {
@@ -503,7 +506,15 @@ describe('止めた知らせ（新しい 1 ターン）', () => {
       }
     });
     await h.go();
-    expect(h.turns.map((t: any) => t.meta?.eventType ?? t.role)).toEqual(['user', 'model', 'stopped', 'user', 'model']);
+    // 末尾の system は、2 回目の生成の finish の枠
+    expect(h.turns.map((t: any) => t.meta?.eventType ?? t.role)).toEqual([
+      'user',
+      'model',
+      'stopped',
+      'user',
+      'model',
+      'system',
+    ]);
   });
 
   it('道具の段（始まっていない道具が在る）: Tool execution stopped by the user. Not run: report, yield.', async () => {

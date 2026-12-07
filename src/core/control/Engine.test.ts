@@ -520,6 +520,8 @@ function createLoopHarness(policy: 'realtime' | 'batch', toolCount: number) {
       }));
       actions.isTruncated = false;
       actions.hasLeak = false;
+      // 終端タグは在る（終端タグの無いターンは、続きを求められて終わらない。T-1396）
+      actions.terminalTag = n > 0 ? 'yield' : 'finish';
       return actions;
     },
   };

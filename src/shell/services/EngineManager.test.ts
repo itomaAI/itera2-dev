@@ -30,6 +30,12 @@ function deferred() {
 
 function world() {
   const registry = new ToolRegistry(undefined, { record: () => {} } as any);
+  // 偽のモデルはターンを finish で終える（終端タグの無いターンは、続きを求められて終わらない。T-1396）
+  registry.registerSystemTool('sys', 'System', {
+    name: 'finish',
+    description: 'f',
+    impl: async () => ({ log: 'stopped', trigger_llm: false, halt_loop: true }),
+  });
   const vfs = new FakeVfs();
   const logs: Array<[string, any]> = [];
 
@@ -64,10 +70,10 @@ function world() {
   };
   const configManager = { get: (category: string) => osConfig[category] };
 
-  /** 上流の偽物を差す。出力は空（道具を投げずに終わる） */
+  /** 上流の偽物を差す。出力は finish だけ（道具を投げずに終える。終端タグの無いターンは終わらない。T-1396） */
   const arm = (engine: any) => {
     const generateStream = vi.fn(async (_m: any, onChunk: (c: string) => void, _signal: any, _origin: any) => {
-      onChunk('');
+      onChunk('<finish />');
     });
     engine.projector = { createContext: vi.fn(async () => []) };
     engine.llm = { generateStream };
@@ -169,7 +175,8 @@ function seedSaved(vfs: FakeVfs, dir = 'data/c', unanswered = false) {
   vfs.files.set(`${dir}/media/a.png`, 'A');
 }
 
-const settle = () => vi.advanceTimersByTimeAsync(2000);
+// 起床の待ち（1.5 秒）→ 生成 → finish の枠 → 評価の待ち（1.5 秒）→ idle、までを進める
+const settle = () => vi.advanceTimersByTimeAsync(4000);
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
@@ -401,7 +408,8 @@ describe('EngineManager: 作る', () => {
     await settle();
 
     expect(w.equips[0].generateStream).toHaveBeenCalledTimes(1);
-    expect(e.bundle.history.get().map((t) => t.role)).toEqual(['user', 'model', 'user', 'system', 'model']);
+    // 末尾の system は finish の枠
+    expect(e.bundle.history.get().map((t) => t.role)).toEqual(['user', 'model', 'user', 'system', 'model', 'system']);
   });
 
   it('受け付けないものは、作らずに理由を付けて断る', async () => {
@@ -523,7 +531,8 @@ describe('EngineManager: 2 つ目の束が走る', () => {
     await e.bundle.post('user', 'hi', { trigger_llm: true });
     await settle();
 
-    expect(e.bundle.history.get().map((t) => t.role)).toEqual(['user', 'model']);
+    // 末尾の system は finish の枠
+    expect(e.bundle.history.get().map((t) => t.role)).toEqual(['user', 'model', 'system']);
     expect(w.equips[0].generateStream).toHaveBeenCalledTimes(1);
     expect(w.equips[0].generateStream.mock.calls[0][3]).toEqual({
       caller: e.id,
@@ -554,7 +563,8 @@ describe('EngineManager: 2 つ目の束が走る', () => {
     await settle();
     expect(w.rootStream).toHaveBeenCalledTimes(1);
     expect(w.notices).toHaveLength(count);
-    expect(e.bundle.history.get()).toHaveLength(3);
+    // 発言・model・finish の枠・置かれた知らせ
+    expect(e.bundle.history.get()).toHaveLength(4);
   });
 
   it('知らせには、そのエンジンの持ち主が付く', async () => {
@@ -818,30 +828,33 @@ describe('EngineManager × EngineCalls: 持ち主の口を通す（MetaOS.engine
 
     const { id } = await calls.create(OWNER, {});
     w.equips[0].generateStream.mockImplementationOnce(async (_m: any, onChunk: (c: string) => void) => {
-      // 書き留めるだけの出力（道具を投げずに終わる）。2 つの塊で届く
+      // 書き留めて finish で終える出力。2 つの塊で届く
       onChunk('<memo>he');
-      onChunk('llo</memo>');
+      onChunk('llo</memo><finish />');
     });
     await calls.append(OWNER, id, { role: 'user', content: 'hi', opts: { wake: true } });
     await settle();
 
     expect(sent.every((s) => s.pid === 'viewer' && s.action === 'engine:event' && s.payload.id === id)).toBe(true);
     const of = (event: string) => sent.filter((s) => s.payload.event === event).map((s) => s.payload.data);
-    expect(of('stream_chunk')).toEqual([{ text: '<memo>he' }, { text: 'llo</memo>' }]);
+    expect(of('stream_chunk')).toEqual([{ text: '<memo>he' }, { text: 'llo</memo><finish />' }]);
     expect(of('turn_end').map((d) => [d.role, d.turn.role])).toEqual([
       ['user', 'user'],
       ['model', 'model'],
+      // finish の枠（積んだとき・結果で埋めたとき）
+      ['system', 'system'],
+      ['system', 'system'],
     ]);
-    expect(of('turn_end')[1].turn.content).toBe('<memo>hello</memo>');
+    expect(of('turn_end')[1].turn.content).toBe('<memo>hello</memo><finish />');
     expect(of('turn_start')).toHaveLength(1);
     expect(sent.at(-1)!.payload).toEqual({ id, event: 'loop_stop', data: { reason: 'idle' } });
     // 窓をまたいで運べる形（JSON で往復して同じ）
     for (const s of sent) expect(JSON.parse(JSON.stringify(s.payload))).toEqual(s.payload);
 
     // 状態・全文・一覧は、持ち主にだけ見える
-    expect(await calls.status(OWNER, id)).toMatchObject({ running: false, busy: false, turns: 2 });
-    expect((await calls.turns(OWNER, id)).map((t) => t.role)).toEqual(['user', 'model']);
-    expect((await calls.list(OWNER)).map((e) => [e.id, e.status.turns])).toEqual([[id, 2]]);
+    expect(await calls.status(OWNER, id)).toMatchObject({ running: false, busy: false, turns: 3 });
+    expect((await calls.turns(OWNER, id)).map((t) => t.role)).toEqual(['user', 'model', 'system']);
+    expect((await calls.list(OWNER)).map((e) => [e.id, e.status.turns])).toEqual([[id, 3]]);
     expect(await calls.list(OTHER)).toEqual([]);
     // ルートの会話には何も置かれない
     expect(w.rootHistory.get()).toEqual([]);

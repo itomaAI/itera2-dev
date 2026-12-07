@@ -26,6 +26,13 @@ function world() {
     },
   });
 
+  // 偽のモデルはターンを finish で終える（終端タグの無いターンは、続きを求められて終わらない。T-1396）
+  registry.registerSystemTool('sys', 'System', {
+    name: 'finish',
+    description: 'f',
+    impl: async () => ({ log: 'stopped', trigger_llm: false, halt_loop: true }),
+  });
+
   function bundle(id: string, grant?: ToolGrant) {
     const history = new HistoryManager();
     const conversation = {
@@ -50,11 +57,11 @@ function world() {
       wakePolicy: 'realtime',
       wakeDebounceMs: 1500,
     });
-    /** モデルの出力を順に返す（尽きたら空 ＝ 道具を投げずに終わる） */
+    /** モデルの出力を順に返す（尽きたら finish ＝ 道具を投げずに終える。終端タグの無いターンは終わらない。T-1396） */
     const outputs: string[] = [];
     const createContext = vi.fn(async () => []);
     const generateStream = vi.fn(async (_m: any, onChunk: (c: string) => void, _signal: any, _origin: any) => {
-      onChunk(outputs.shift() ?? '');
+      onChunk(outputs.shift() ?? '<finish />');
     });
     b.engine.projector = { createContext } as any;
     b.engine.llm = { generateStream } as any;
@@ -75,7 +82,8 @@ function world() {
   return { registry, records, contexts, bundle };
 }
 
-const settle = () => vi.advanceTimersByTimeAsync(2000);
+// 起床の待ち（1.5 秒）→ 生成 → finish の枠 → 評価の待ち（1.5 秒）→ idle、までを進める
+const settle = () => vi.advanceTimersByTimeAsync(4000);
 
 describe('createEngineBundle: 束は互いに独立（T-0903）', () => {
   beforeEach(() => {
@@ -95,7 +103,8 @@ describe('createEngineBundle: 束は互いに独立（T-0903）', () => {
     await root.b.post('user', 'hi', { trigger_llm: true });
     await settle();
 
-    expect(root.history.get().map((t) => t.role)).toEqual(['user', 'model']);
+    // 末尾の system は finish の枠
+    expect(root.history.get().map((t) => t.role)).toEqual(['user', 'model', 'system']);
     expect(root.createContext).toHaveBeenCalledTimes(1);
     expect(sub.history.get()).toEqual([]);
     expect(sub.createContext).not.toHaveBeenCalled();
@@ -137,15 +146,15 @@ describe('createEngineBundle: 束は互いに独立（T-0903）', () => {
     expect(sub.b.tools.listToolSets().map((s) => s.id)).toEqual(['canvas', 'web']);
     // 与えられなかった束に見えるのは、システムの道具だけ
     expect(other.b.tools.listToolSets()).toEqual([]);
-    expect(other.b.tools.getRegisteredToolNames()).toEqual(['probe']);
+    expect(other.b.tools.getRegisteredToolNames()).toEqual(['probe', 'finish']);
   });
 
   it('道具には束の取っ手が渡り、記録には呼んだエンジンの id が付く', async () => {
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     const sub = w.bundle('e1');
-    root.outputs.push('<probe />');
-    sub.outputs.push('<probe />');
+    root.outputs.push('<probe />\n<finish />');
+    sub.outputs.push('<probe />\n<finish />');
 
     await root.b.post('user', 'go', { trigger_llm: true });
     await sub.b.post('user', 'go', { trigger_llm: true });
@@ -166,7 +175,8 @@ describe('createEngineBundle: 束は互いに独立（T-0903）', () => {
       // 画面とプロセスは束のものではない（組み立てが後から差す）
       expect(context.shell).toBeUndefined();
     }
-    expect(w.records.map((r) => r.engine).sort()).toEqual(['e1', ROOT_ENGINE_ID].sort());
+    // 束ごとに 2 件（probe と、ターンを終える finish）
+    expect(w.records.map((r) => r.engine).sort()).toEqual(['e1', 'e1', ROOT_ENGINE_ID, ROOT_ENGINE_ID].sort());
   });
 
   it('畳む —— その束だけが止まる。台帳は消え、置く口は断り、もう片方は動き続ける', async () => {
