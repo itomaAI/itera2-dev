@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi, afterEach, type Mock } from 'vitest';
 import { TreeView } from './TreeView';
+import { treeSource } from './treeViewTestKit';
 
 /**
  * src/shell/panels/TreeViewIncremental.test.ts
@@ -48,7 +49,8 @@ const detach = (path: string) => ({ type: 'DETACH', nodeId: idOf(path), path, no
 function mount(html = '<div id="tree"></div>') {
   document.body.innerHTML = html;
   const container = document.getElementById('tree') as HTMLElement;
-  return { view: new TreeView(container, null), container };
+  const src = treeSource();
+  return { view: new TreeView(container, null, src.level), src, container };
 }
 
 /** 画面に出ている行を、木の順（深さ優先）でパスの列にする */
@@ -75,19 +77,24 @@ describe('TreeView: 差分更新（T-0544）', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('ディレクトリを消しても全体を描き直さない。配下の行も一緒に消える（本命）', () => {
-    const { view, container } = mount();
-    view.render(base());
-    view.applyMutations([detach('data/a/x.txt'), detach('data/a/y.txt'), detach('data/a')], getTree);
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
+    src.provide(getTree);
+    view.applyMutations([detach('data/a/x.txt'), detach('data/a/y.txt'), detach('data/a')]);
     expect(getTree).not.toHaveBeenCalled();
     expect(rowsOf(container)).toEqual(['data', 'data/b', 'data/m.md']);
   });
 
   it('新しいディレクトリは全体を描き直さずに足す。同じ束でも次の束でも、その中へ足せる', () => {
-    const { view, container } = mount();
-    view.render(base());
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
     const c = dir('c', 'data/c');
-    view.applyMutations([attach(c, 'data'), attach(file('p.txt', 'data/c/p.txt'), 'data/c')], getTree);
-    view.applyMutations([attach(file('q.txt', 'data/c/q.txt'), 'data/c')], getTree);
+    src.provide(getTree);
+    view.applyMutations([attach(c, 'data'), attach(file('p.txt', 'data/c/p.txt'), 'data/c')]);
+    src.provide(getTree);
+    view.applyMutations([attach(file('q.txt', 'data/c/q.txt'), 'data/c')]);
     expect(getTree).not.toHaveBeenCalled();
     expect(rowsOf(container)).toEqual([
       'data',
@@ -106,46 +113,43 @@ describe('TreeView: 差分更新（T-0544）', () => {
   });
 
   it('ディレクトリの移動・改名（同じ id の DETACH と ATTACH）は 1 回だけ全体を描き直す', () => {
-    const { view } = mount();
-    view.render(base());
+    const { view, src } = mount();
+    src.set(base());
+    view.render();
     const moved = { ...dir('a2', 'data/b/a2'), id: idOf('data/a') };
-    view.applyMutations(
-      [
-        { type: 'DETACH', nodeId: moved.id, path: 'data/a', node: null },
-        { type: 'ATTACH', nodeId: moved.id, path: 'data/b/a2', node: node(moved, 'data/b') },
-      ],
-      getTree,
-    );
+    src.provide(getTree);
+    view.applyMutations([
+      { type: 'DETACH', nodeId: moved.id, path: 'data/a', node: null },
+      { type: 'ATTACH', nodeId: moved.id, path: 'data/b/a2', node: node(moved, 'data/b') },
+    ]);
     expect(getTree).toHaveBeenCalledTimes(1);
   });
 
   it('ファイルの移動は差分で当てる（描き直さない）', () => {
-    const { view, container } = mount();
-    view.render(base());
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
     const moved = { ...file('x.txt', 'data/b/x.txt'), id: idOf('data/a/x.txt') };
-    view.applyMutations(
-      [
-        { type: 'DETACH', nodeId: moved.id, path: 'data/a/x.txt', node: null },
-        { type: 'ATTACH', nodeId: moved.id, path: 'data/b/x.txt', node: node(moved, 'data/b') },
-      ],
-      getTree,
-    );
+    src.provide(getTree);
+    view.applyMutations([
+      { type: 'DETACH', nodeId: moved.id, path: 'data/a/x.txt', node: null },
+      { type: 'ATTACH', nodeId: moved.id, path: 'data/b/x.txt', node: node(moved, 'data/b') },
+    ]);
     expect(getTree).not.toHaveBeenCalled();
     expect(rowsOf(container)).toEqual(['data', 'data/a', 'data/a/y.txt', 'data/b', 'data/b/x.txt', 'data/m.md']);
   });
 
   it('足した行は並びの位置に入る（ディレクトリが先・名前順）。描き直した結果と同じ', () => {
-    const { view, container } = mount();
-    view.render(base());
-    view.applyMutations(
-      [
-        attach(file('a.md', 'data/a.md'), 'data'),
-        attach(file('z.md', 'data/z.md'), 'data'),
-        attach(dir('aa', 'data/aa'), 'data'),
-        attach(file('n.md', 'data/n.md'), 'data'),
-      ],
-      getTree,
-    );
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
+    src.provide(getTree);
+    view.applyMutations([
+      attach(file('a.md', 'data/a.md'), 'data'),
+      attach(file('z.md', 'data/z.md'), 'data'),
+      attach(dir('aa', 'data/aa'), 'data'),
+      attach(file('n.md', 'data/n.md'), 'data'),
+    ]);
     const incremental = rowsOf(container);
 
     const again = mount('<div id="tree"></div>');
@@ -156,45 +160,49 @@ describe('TreeView: 差分更新（T-0544）', () => {
       dir('aa', 'data/aa'),
       file('n.md', 'data/n.md'),
     );
-    again.view.render(full);
+    again.src.set(full);
+    again.view.render();
     expect(incremental).toEqual(rowsOf(again.container));
   });
 
   it('行を document から探さない（木の大きさに比例する走査をしない）', () => {
-    const { view } = mount();
-    view.render(base());
+    const { view, src } = mount();
+    src.set(base());
+    view.render();
     const qs = vi.spyOn(Document.prototype, 'querySelector');
     const byId = vi.spyOn(Document.prototype, 'getElementById');
     const muts: any[] = [];
     for (let i = 0; i < 50; i++) muts.push(attach(file(`f${i}.txt`, `data/b/f${i}.txt`), 'data/b'));
-    view.applyMutations(muts, getTree);
-    view.applyMutations(
-      muts.map((m) => detach(m.path)),
-      getTree,
-    );
-    view.applyMutations(
-      [
-        {
-          type: 'MUTATE',
-          nodeId: idOf('data/m.md'),
-          path: 'data/m.md',
-          node: node(file('m.md', 'data/m.md'), 'data'),
-          changedProperties: ['size'],
-        },
-      ],
-      getTree,
-    );
+    src.provide(getTree);
+    view.applyMutations(muts);
+    src.provide(getTree);
+    view.applyMutations(muts.map((m) => detach(m.path)));
+    src.provide(getTree);
+    view.applyMutations([
+      {
+        type: 'MUTATE',
+        nodeId: idOf('data/m.md'),
+        path: 'data/m.md',
+        node: node(file('m.md', 'data/m.md'), 'data'),
+        changedProperties: ['size'],
+      },
+    ]);
     expect(qs).not.toHaveBeenCalled();
     expect(byId).not.toHaveBeenCalled();
   });
 
   it('同じ文書に木が 2 つあっても、相手の木の行を掴まない（エクスプローラとファイル選択）', () => {
     document.body.innerHTML = '<div id="t1"></div><div id="t2"></div>';
-    const v1 = new TreeView(document.getElementById('t1') as HTMLElement, null);
-    const v2 = new TreeView(document.getElementById('t2') as HTMLElement, null);
-    v1.render(base());
-    v2.render(base());
-    v2.applyMutations([attach(file('only2.txt', 'data/b/only2.txt'), 'data/b'), detach('data/m.md')], getTree);
+    const s1 = treeSource();
+    const s2 = treeSource();
+    const v1 = new TreeView(document.getElementById('t1') as HTMLElement, null, s1.level);
+    const v2 = new TreeView(document.getElementById('t2') as HTMLElement, null, s2.level);
+    s1.set(base());
+    v1.render();
+    s2.set(base());
+    v2.render();
+    s2.provide(getTree);
+    v2.applyMutations([attach(file('only2.txt', 'data/b/only2.txt'), 'data/b'), detach('data/m.md')]);
     const t1 = document.getElementById('t1') as HTMLElement;
     const t2 = document.getElementById('t2') as HTMLElement;
     expect(rowsOf(t1)).toEqual(['data', 'data/a', 'data/a/x.txt', 'data/a/y.txt', 'data/b', 'data/m.md']);
@@ -202,20 +210,26 @@ describe('TreeView: 差分更新（T-0544）', () => {
   });
 
   it('描き直したあとは新しい行を引く（索引が古い行を指したままにならない）', () => {
-    const { view, container } = mount();
-    view.render(base());
-    view.render(base());
-    view.applyMutations([attach(file('late.txt', 'data/a/late.txt'), 'data/a')], getTree);
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
+    src.set(base());
+    view.render();
+    src.provide(getTree);
+    view.applyMutations([attach(file('late.txt', 'data/a/late.txt'), 'data/a')]);
     expect(rowsOf(container)).toContain('data/a/late.txt');
     expect(container.querySelectorAll('div[data-path="data/a/late.txt"]').length).toBe(1);
   });
 
   it('消したディレクトリと同じ id が後で戻ってきても、古い行の写しに足さない', () => {
-    const { view, container } = mount();
-    view.render(base());
-    view.applyMutations([detach('data/a')], getTree);
+    const { view, src, container } = mount();
+    src.set(base());
+    view.render();
+    src.provide(getTree);
+    view.applyMutations([detach('data/a')]);
     // 親の行が無いので、子の ATTACH は何もしない（以前と同じ振る舞い）
-    view.applyMutations([attach(file('z.txt', 'data/a/z.txt'), 'data/a')], getTree);
+    src.provide(getTree);
+    view.applyMutations([attach(file('z.txt', 'data/a/z.txt'), 'data/a')]);
     expect(rowsOf(container)).toEqual(['data', 'data/b', 'data/m.md']);
   });
 });
