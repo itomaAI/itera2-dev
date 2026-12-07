@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
 import { TreeView } from './TreeView';
+import { treeSource } from './treeViewTestKit';
 
 /**
  * src/shell/panels/TreeView.test.ts
@@ -52,7 +53,8 @@ function file(name: string, path: string, extra: Record<string, unknown> = {}): 
 function makeView() {
   document.body.innerHTML = '<div id="tree"></div>';
   const container = document.getElementById('tree') as HTMLElement;
-  return { view: new TreeView(container, null), container };
+  const src = treeSource();
+  return { view: new TreeView(container, null, src.level), src, container };
 }
 
 function row(path: string): HTMLElement {
@@ -81,19 +83,21 @@ describe('TreeView: 同期の印', () => {
   });
 
   it('同期対象でないディレクトリには何も付けない（陰性対照）', () => {
-    const { view } = makeView();
-    view.render([dir('data', 'data')]);
+    const { view, src } = makeView();
+    src.set([dir('data', 'data')]);
+    view.render();
 
     expect(iconOf('data')).toBe('📁');
     expect(cloudCount('data')).toBe(0);
   });
 
   it('マウント地点も配下も、フォルダの形のまま名前の右に雲が付く', () => {
-    const { view } = makeView();
-    view.render([
+    const { view, src } = makeView();
+    src.set([
       dir('ws_itera', MOUNT, { isMountPoint: true, isVirtual: true }),
       dir('src', `${MOUNT}/src`, { isVirtual: true }),
     ]);
+    view.render();
 
     // 開閉（📂/📁）は木を読むうえで最も重要な手掛かりなので潰さない
     expect(iconOf(MOUNT)).toBe('📁');
@@ -103,8 +107,9 @@ describe('TreeView: 同期の印', () => {
   });
 
   it('同期対象のファイルは、実体化されていても雲を出し続ける（本命 / 今回の変更点）', () => {
-    const { view } = makeView();
-    view.render([file('main.ts', `${MOUNT}/main.ts`, { isVirtual: true })]);
+    const { view, src } = makeView();
+    src.set([file('main.ts', `${MOUNT}/main.ts`, { isVirtual: true })]);
+    view.render();
 
     // 以前は「スタブのときだけ」出していた。いまは同期対象であることを示す印である。
     expect(cloudCount(`${MOUNT}/main.ts`)).toBe(1);
@@ -112,8 +117,9 @@ describe('TreeView: 同期の印', () => {
   });
 
   it('スタブは薄さで示す。雲は同期対象であることのみを示す', () => {
-    const { view } = makeView();
-    view.render([file('big.bin', `${MOUNT}/big.bin`, { isVirtual: true, stub: true })]);
+    const { view, src } = makeView();
+    src.set([file('big.bin', `${MOUNT}/big.bin`, { isVirtual: true, stub: true })]);
+    view.render();
 
     expect(cloudCount(`${MOUNT}/big.bin`)).toBe(1);
     expect(isMuted(`${MOUNT}/big.bin`)).toBe(true);
@@ -123,16 +129,18 @@ describe('TreeView: 同期の印', () => {
     // Google ドライブがルート（VFS 全体）を同期している場合、
     // その配下は isVirtual を立てない（全件に印が付いて無意味になるため）。
     // したがって『中身がまだ無い』ことは薄さのみが担う。
-    const { view } = makeView();
-    view.render([file('notes.md', 'data/notes.md', { stub: true })]);
+    const { view, src } = makeView();
+    src.set([file('notes.md', 'data/notes.md', { stub: true })]);
+    view.render();
 
     expect(cloudCount('data/notes.md')).toBe(0);
     expect(isMuted('data/notes.md')).toBe(true);
   });
 
   it('開いても印が消えない（トグル経路）', () => {
-    const { view } = makeView();
-    view.render([dir('src', `${MOUNT}/src`, { isVirtual: true })]);
+    const { view, src } = makeView();
+    src.set([dir('src', `${MOUNT}/src`, { isVirtual: true })]);
+    view.render();
 
     row(`${MOUNT}/src`).dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
@@ -141,29 +149,29 @@ describe('TreeView: 同期の印', () => {
   });
 
   it('差分更新が来ても印が消えない（同期のたびに消えないこと）', () => {
-    const { view } = makeView();
-    view.render([file('main.ts', `${MOUNT}/main.ts`, { isVirtual: true, stub: true })]);
+    const { view, src } = makeView();
+    src.set([file('main.ts', `${MOUNT}/main.ts`, { isVirtual: true, stub: true })]);
+    view.render();
 
     // スタブが実体化された、という更新。雲は残り、薄さだけが消えるべき。
-    view.applyMutations(
-      [
-        {
-          type: 'MUTATE',
-          nodeId: `${MOUNT}/main.ts`.replace(/\//g, '_'),
-          path: `${MOUNT}/main.ts`,
-          node: { id: `${MOUNT}/main.ts`.replace(/\//g, '_'), name: 'main.ts', kind: 'file', meta: meta() },
-        },
-      ],
-      () => [],
-    );
+    src.provide(() => []);
+    view.applyMutations([
+      {
+        type: 'MUTATE',
+        nodeId: `${MOUNT}/main.ts`.replace(/\//g, '_'),
+        path: `${MOUNT}/main.ts`,
+        node: { id: `${MOUNT}/main.ts`.replace(/\//g, '_'), name: 'main.ts', kind: 'file', meta: meta() },
+      },
+    ]);
 
     expect(cloudCount(`${MOUNT}/main.ts`)).toBe(1);
     expect(isMuted(`${MOUNT}/main.ts`)).toBe(false);
   });
 
   it('マウントの登録・解除は全再描画で拾う', () => {
-    const { view } = makeView();
-    view.render([dir('ws_itera', MOUNT)]);
+    const { view, src } = makeView();
+    src.set([dir('ws_itera', MOUNT)]);
+    view.render();
 
     let rebuilt = 0;
     const getTree = () => {
@@ -171,18 +179,16 @@ describe('TreeView: 同期の印', () => {
       return [dir('ws_itera', MOUNT, { isMountPoint: true, isVirtual: true })];
     };
 
-    view.applyMutations(
-      [
-        {
-          type: 'MUTATE',
-          nodeId: 'dummy_mount',
-          path: MOUNT,
-          node: null,
-          changedProperties: ['isMountPoint'],
-        },
-      ],
-      getTree,
-    );
+    src.provide(getTree);
+    view.applyMutations([
+      {
+        type: 'MUTATE',
+        nodeId: 'dummy_mount',
+        path: MOUNT,
+        node: null,
+        changedProperties: ['isMountPoint'],
+      },
+    ]);
 
     expect(rebuilt).toBe(1);
     expect(cloudCount(MOUNT)).toBe(1);
@@ -205,21 +211,24 @@ describe('TreeView: 新規ノードの追加（ATTACH）', () => {
     document.body.innerHTML = '';
   });
 
-  /** 親ディレクトリを1つ描いてから、その中へ ATTACH する */
+  /**
+   * 親ディレクトリを1つ描いて開いてから、その中へ ATTACH する。
+   * 閉じたフォルダの中には行を作らない（開くときに 1 段を訊く・T-1387）ので、先に開く。
+   */
   function attachInto(parent: any, child: any) {
-    const { view } = makeView();
-    view.render([parent]);
-    view.applyMutations(
-      [
-        {
-          type: 'ATTACH',
-          nodeId: child.id,
-          path: child.path,
-          node: { ...child, parentId: parent.id },
-        },
-      ],
-      () => [],
-    );
+    const { view, src } = makeView();
+    src.set([parent]);
+    view.render();
+    row(parent.path).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    src.provide(() => []);
+    view.applyMutations([
+      {
+        type: 'ATTACH',
+        nodeId: child.id,
+        path: child.path,
+        node: { ...child, parentId: parent.id },
+      },
+    ]);
     return view;
   }
 

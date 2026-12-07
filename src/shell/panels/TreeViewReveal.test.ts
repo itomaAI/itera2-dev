@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
 import { TreeView } from './TreeView';
+import { treeSource } from './treeViewTestKit';
 
 /**
  * TreeView.reveal（T-0251）
@@ -32,13 +33,15 @@ function setup() {
   document.body.innerHTML = '';
   const container = document.createElement('div');
   document.body.appendChild(container);
-  const tv = new TreeView(container, null);
-  tv.render([
+  const src = treeSource();
+  const tv = new TreeView(container, null, src.level);
+  src.set([
     dir('data', 'data', [
       dir('apps', 'data/apps', [dir('loom', 'data/apps/loom', [file('a.md', 'data/apps/loom/a.md')])]),
     ]),
     file('b.md', 'b.md'),
   ]);
+  tv.render();
   return { tv, container };
 }
 const childrenOf = (c: HTMLElement, path: string) =>

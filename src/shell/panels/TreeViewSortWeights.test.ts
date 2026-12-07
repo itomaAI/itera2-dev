@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi, afterEach, type Mock } from 'vitest';
 import { TreeView } from './TreeView';
+import { treeSource } from './treeViewTestKit';
 
 /**
  * src/shell/panels/TreeViewSortWeights.test.ts
@@ -31,7 +32,8 @@ const attachTop = (n: any) => ({
 function mount() {
   document.body.innerHTML = '<div id="tree"></div>';
   const container = document.getElementById('tree') as HTMLElement;
-  return { view: new TreeView(container, null), container };
+  const src = treeSource();
+  return { view: new TreeView(container, null, src.level), src, container };
 }
 
 /** 画面に出ている行を、上から順にパスの列にする */
@@ -48,36 +50,43 @@ describe('TreeView: あとから足した行と並びの重み（T-0922）', () 
   afterEach(() => vi.restoreAllMocks());
 
   it('既定の重み: あとから足した aaa は system より前、trash は一番下に入る', () => {
-    const { view, container } = mount();
-    view.render([dir('個人'), dir('system')]);
+    const { view, src, container } = mount();
+    src.set([dir('個人'), dir('system')]);
+    view.render();
     expect(rowsOf(container)).toEqual(['個人', 'system']);
 
-    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash'))], getTree);
+    src.provide(getTree);
+    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash'))]);
 
     expect(getTree).not.toHaveBeenCalled();
     expect(rowsOf(container)).toEqual(['aaa', '個人', 'system', 'trash']);
   });
 
   it('上書きした重み（appearance.json の sortWeight）も差し込みに効く', () => {
-    const { view, container } = mount();
+    const { view, src, container } = mount();
     view.setSortWeights({ 個人: 300 });
-    view.render([dir('個人'), dir('system')]);
+    src.set([dir('個人'), dir('system')]);
+    view.render();
     expect(rowsOf(container)).toEqual(['system', '個人']);
 
-    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash')), attachTop(dir('メモ'))], getTree);
+    src.provide(getTree);
+    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash')), attachTop(dir('メモ'))]);
 
     expect(getTree).not.toHaveBeenCalled();
     expect(rowsOf(container)).toEqual(['aaa', 'メモ', 'system', 'trash', '個人']);
   });
 
   it('差し込んだ結果は、同じ行を初めから描いた結果と同じ並び', () => {
-    const { view, container } = mount();
-    view.render([dir('個人'), dir('system')]);
-    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash'))], getTree);
+    const { view, src, container } = mount();
+    src.set([dir('個人'), dir('system')]);
+    view.render();
+    src.provide(getTree);
+    view.applyMutations([attachTop(dir('aaa')), attachTop(dir('trash'))]);
     const incremental = rowsOf(container);
 
     const again = mount();
-    again.view.render([dir('個人'), dir('system'), dir('trash'), dir('aaa')]);
+    again.src.set([dir('個人'), dir('system'), dir('trash'), dir('aaa')]);
+    again.view.render();
     expect(incremental).toEqual(rowsOf(again.container));
   });
 });
