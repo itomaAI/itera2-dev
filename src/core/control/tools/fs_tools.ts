@@ -393,6 +393,13 @@ export function registerFSTools(registry: ToolRegistry): void {
         detail,
         ignoreHidden,
       });
+      if (files.length === 0) {
+        // 空の一覧を空文字で返さない（T-1392）。空文字の結果は、何も起きなかったのと見分けが付かない
+        const where = root ? `"${root}"` : 'The VFS root';
+        const hint = ignoreHidden ? ' Hidden entries are not listed; pass show_hidden="true" to include them.' : '';
+        return { log: `(empty) ${where} has no entries to list.${hint}`, ui: `📂 Listed 0 files` };
+      }
+
       const limit = 100;
       let displayFiles = files;
       let suffix = '';
