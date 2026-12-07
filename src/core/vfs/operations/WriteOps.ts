@@ -18,9 +18,13 @@ export class MkdirOp extends BaseOperation<{ path: string; opts: MkdirOptions },
     const name = parts.pop()!;
     const parentPath = parts.join('/');
 
+    // 新しく作るなら、親フォルダの分も含めて 1 つも作る前に数の上限を見る（T-0830）
+    if (this.ctx.pathResolver.getIdByPath(normPath) === undefined)
+      this.checkNodeLimit(principal, this.countMissingNodes(normPath));
+
     while (true) {
       let shouldRetry = false;
-      const parentId = await this.ensureDir(principal, parentPath);
+      const parentId = await this.ensureDir(principal, parentPath, true);
 
       const res = await this.ctx.lockManager.acquire(normPath, async () => {
         if (parentId !== null && !this.ctx.nodeStore.getNode(parentId)) {
@@ -32,6 +36,7 @@ export class MkdirOp extends BaseOperation<{ path: string; opts: MkdirOptions },
         if (existingId !== undefined) throw new VfsError('EEXIST', `Path already exists: ${normPath}`);
 
         this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+        this.checkNodeLimit(principal, 1);
 
         const newNode: VfsNode = {
           id: this.generateId(),
@@ -72,9 +77,13 @@ export class WriteFileOp extends BaseOperation<
     const name = parts.pop()!;
     const parentPath = parts.join('/');
 
+    // 新しく作るなら、親フォルダの分も含めて 1 つも作る前に数の上限を見る（T-0830）
+    if (this.ctx.pathResolver.getIdByPath(normPath) === undefined)
+      this.checkNodeLimit(principal, this.countMissingNodes(normPath));
+
     while (true) {
       let shouldRetry = false;
-      const parentId = await this.ensureDir(principal, parentPath);
+      const parentId = await this.ensureDir(principal, parentPath, true);
 
       const res = await this.ctx.lockManager.acquire(normPath, async () => {
         if (parentId !== null && !this.ctx.nodeStore.getNode(parentId)) {
@@ -120,6 +129,7 @@ export class WriteFileOp extends BaseOperation<
           eventType = 'update';
         } else {
           this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+          this.checkNodeLimit(principal, 1);
           node = {
             id: this.generateId(),
             name,
@@ -192,9 +202,13 @@ export class AppendFileOp extends BaseOperation<{ path: string; content: string;
     const name = parts.pop()!;
     const parentPath = parts.join('/');
 
+    // 新しく作るなら、親フォルダの分も含めて 1 つも作る前に数の上限を見る（T-0830）
+    if (this.ctx.pathResolver.getIdByPath(normPath) === undefined)
+      this.checkNodeLimit(principal, this.countMissingNodes(normPath));
+
     while (true) {
       let shouldRetry = false;
-      const parentId = await this.ensureDir(principal, parentPath);
+      const parentId = await this.ensureDir(principal, parentPath, true);
 
       const res = await this.ctx.lockManager.acquire(normPath, async () => {
         if (parentId !== null && !this.ctx.nodeStore.getNode(parentId)) {
@@ -221,6 +235,7 @@ export class AppendFileOp extends BaseOperation<{ path: string; content: string;
           delete node.meta.syncState;
         } else {
           this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+          this.checkNodeLimit(principal, 1);
           node = {
             id: this.generateId(),
             name,
@@ -280,9 +295,13 @@ export class CreateStubOp extends BaseOperation<
     const name = parts.pop()!;
     const parentPath = parts.join('/');
 
+    // 新しく作るなら、親フォルダの分も含めて 1 つも作る前に数の上限を見る（T-0830）
+    if (this.ctx.pathResolver.getIdByPath(normPath) === undefined)
+      this.checkNodeLimit(principal, this.countMissingNodes(normPath));
+
     while (true) {
       let shouldRetry = false;
-      const parentId = await this.ensureDir(principal, parentPath);
+      const parentId = await this.ensureDir(principal, parentPath, true);
 
       const res = await this.ctx.lockManager.acquire(normPath, async () => {
         if (parentId !== null && !this.ctx.nodeStore.getNode(parentId)) {
@@ -309,6 +328,7 @@ export class CreateStubOp extends BaseOperation<
           delete node.contentRef;
         } else {
           this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+          this.checkNodeLimit(principal, 1);
           node = {
             id: this.generateId(),
             name,

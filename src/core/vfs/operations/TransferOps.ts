@@ -250,6 +250,24 @@ export function uniquePath(path: string, exists: (p: string) => boolean): string
 }
 
 export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; opts: CopyOptions }, string> {
+  /** コピーで作るノードの数（T-0830）。copyRecursive と同じ選び方（ゴミ箱の物・読めない物はその下ごと飛ばす） */
+  private countCopyNodes(principal: Principal, srcId: string): number {
+    const src = this.ctx.nodeStore.getNode(srcId);
+    if (!src) return 0;
+    if (src.kind === 'file') return 1;
+    let n = 1;
+    const walk = (dirId: string) => {
+      for (const child of this.ctx.nodeStore.getChildren(dirId)) {
+        if (child.flags.isTrashed) continue;
+        if (!this.ctx.auth.hasPermission(principal, child, 'read')) continue;
+        n++;
+        if (child.kind === 'directory') walk(child.id);
+      }
+    };
+    walk(srcId);
+    return n;
+  }
+
   async execute(principal: Principal, args: { srcPath: string; destPath: string; opts: CopyOptions }): Promise<string> {
     const { srcPath, destPath } = args;
     const normSrc = this.ctx.pathResolver.normalizePath(srcPath);
@@ -261,9 +279,18 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
     const newName = parts.pop()!;
     const destParentPath = parts.join('/');
 
+    // 作る数の全部（写す物＋無い親フォルダ）を、1 つも作る前に数える（T-0830。バイトの totalSizeDelta と同じ形）
+    const srcIdBefore = this.ctx.pathResolver.getIdByPath(normSrc);
+    if (srcIdBefore && this.ctx.pathResolver.getIdByPath(normDest) === undefined) {
+      this.checkNodeLimit(
+        principal,
+        this.countMissingNodes(destParentPath) + this.countCopyNodes(principal, srcIdBefore),
+      );
+    }
+
     while (true) {
       let shouldRetry = false;
-      const destParentId = await this.ensureDir(principal, destParentPath);
+      const destParentId = await this.ensureDir(principal, destParentPath, true);
 
       const res = await this.ctx.lockManager.acquireMultiple([normSrc, normDest], async () => {
         if (destParentId !== null && !this.ctx.nodeStore.getNode(destParentId)) {
@@ -288,6 +315,7 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
         if (srcNode.kind === 'file') {
           const sizeDelta = srcNode.meta.syncState === 'stub' ? 0 : srcNode.meta.size || 0;
           this.checkQuota(sizeDelta, srcNode.flags.isSystem);
+          this.checkNodeLimit(principal, 1);
 
           if (!srcNode.contentRef) throw new Error('Source file has no content.');
           const blob = await this.ctx.contentStore.readBlob(srcNode.contentRef);
@@ -331,6 +359,8 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
           };
           calculateTotalSize(srcId);
           this.checkQuota(totalSizeDelta, srcNode.flags.isSystem);
+          // 写すノードの全部（根のフォルダ＋中身）を、1 つも作る前に（T-0830）
+          this.checkNodeLimit(principal, this.countCopyNodes(principal, srcId));
 
           const copyRecursive = async (sourceDirId: string, currentDestParentId: string | null) => {
             const children = this.ctx.nodeStore.getChildren(sourceDirId);

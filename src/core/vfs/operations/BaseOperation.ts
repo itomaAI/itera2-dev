@@ -3,7 +3,7 @@
  * Itera OS VFS v2: Base Operation Pipeline
  */
 
-import type { Principal, VfsNode } from '../types';
+import { SYSTEM_PRINCIPAL, type Principal, type VfsNode } from '../types';
 import type { NodeStore } from '../NodeStore';
 import type { ContentStore } from '../ContentStore';
 import type { PathResolver } from '../PathResolver';
@@ -16,6 +16,7 @@ import type { ProviderManager } from '../ProviderManager';
 import { generateId } from '../../../utils/id';
 import { VFS_HARD_LIMITS } from '../../../config/constants';
 import { VfsError } from '../VfsError';
+import { DEFAULT_NODE_LIMITS, nodeLimitMessage, type NodeLimits } from '../nodeLimits';
 
 export interface VfsContext {
   nodeStore: NodeStore;
@@ -26,6 +27,18 @@ export interface VfsContext {
   auth: VfsAuth;
   vfs: VfsService; // 再帰的なhydrateなどに必要
   providerManager?: ProviderManager;
+  /** ノードの数の上限（T-0830）。VfsService.setNodeLimits が置き換える。無ければ既定 */
+  nodeLimits?: NodeLimits;
+}
+
+/**
+ * OS 自身（SYSTEM_PRINCIPAL）か。数の上限はこの主体を断らない（T-0830）。
+ * 既に線を越えた環境でも、ログ・設定・配信物の展開・会話の添付の保存が止まらず、OS が起動するため。
+ * ゲストが渡せる `opts.system` は見ない（`fs:write` は opts をそのまま渡す）。特権の表に載ったデーモンの
+ * 主体（`{ type: 'system', id: アプリ }`）も免除しない —— 同期の stub は断る側に入る。
+ */
+export function isKernelPrincipal(principal: Principal): boolean {
+  return principal.type === SYSTEM_PRINCIPAL.type && principal.id === SYSTEM_PRINCIPAL.id;
 }
 
 export abstract class BaseOperation<TArgs, TReturn> {
@@ -79,6 +92,35 @@ export abstract class BaseOperation<TArgs, TReturn> {
     }
   }
 
+  /**
+   * ノードを `adding` 個作ってよいか（T-0830）。「いまの数＋作る数 > 断る数」なら ENOSPC。
+   * 呼ぶのはノードを作る所だけ（新しいファイル・フォルダ・stub・コピー・それらの親フォルダ）。
+   * 上書き・追記・改名・移動・削除・ゴミ箱から戻すは呼ばない（戻す・移すで作る親フォルダも数えない）。
+   */
+  protected checkNodeLimit(principal: Principal, adding: number): void {
+    if (adding <= 0) return;
+    if (isKernelPrincipal(principal)) return;
+    const max = (this.ctx.nodeLimits ?? DEFAULT_NODE_LIMITS).max;
+    const used = this.ctx.nodeStore.getNodeCount();
+    if (used + adding > max) throw new VfsError('ENOSPC', nodeLimitMessage(used, adding, max));
+  }
+
+  /**
+   * 正規化したパスについて、まだ無いノードの数（そのパス自身と、無い親フォルダ）。根は数えない。
+   * 途中にファイルが在れば、そこで止める（作るときに ENOTDIR になる）。
+   */
+  protected countMissingNodes(normPath: string): number {
+    let p = normPath;
+    let n = 0;
+    while (p) {
+      if (this.ctx.pathResolver.getIdByPath(p) !== undefined) break;
+      n++;
+      const i = p.lastIndexOf('/');
+      p = i < 0 ? '' : p.slice(0, i);
+    }
+    return n;
+  }
+
   protected calculateSize(content: string | Uint8Array | Blob): number {
     if (typeof content === 'string') {
       return new Blob([content]).size;
@@ -94,7 +136,11 @@ export abstract class BaseOperation<TArgs, TReturn> {
     return new VfsTransaction(this.ctx.nodeStore, this.ctx.pathResolver, this.ctx.eventBus, principal, this.origin);
   }
 
-  protected async ensureDir(principal: Principal, path: string): Promise<string | null> {
+  /**
+   * フォルダを（無ければ親ごと）作る。`countNodes` が true なら、作る 1 つずつに数の上限を当てる
+   * （作る操作の親フォルダ）。改名・移動・ゴミ箱へ・ゴミ箱から戻すは false（断らない操作。T-0830）。
+   */
+  protected async ensureDir(principal: Principal, path: string, countNodes = false): Promise<string | null> {
     const normPath = this.ctx.pathResolver.normalizePath(path);
     if (!normPath) return null; // root
 
@@ -109,7 +155,7 @@ export abstract class BaseOperation<TArgs, TReturn> {
     const name = parts.pop()!;
     const parentPath = parts.join('/');
 
-    const parentId = await this.ensureDir(principal, parentPath);
+    const parentId = await this.ensureDir(principal, parentPath, countNodes);
 
     return this.ctx.lockManager.acquire(normPath, async () => {
       const reCheckId = this.ctx.pathResolver.getIdByPath(normPath);
@@ -121,6 +167,7 @@ export abstract class BaseOperation<TArgs, TReturn> {
       }
 
       this.ctx.auth.checkNodePermission(principal, parentId, 'write');
+      if (countNodes) this.checkNodeLimit(principal, 1);
 
       const newNode: VfsNode = {
         id: this.generateId(),

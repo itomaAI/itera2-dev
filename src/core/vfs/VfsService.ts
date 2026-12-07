@@ -39,6 +39,7 @@ import type { ProviderManager } from './ProviderManager';
 import { VFS_HARD_LIMITS } from '../../config/constants';
 import { VfsError, isVfsError } from './VfsError';
 import { VfsHandle, actorOf, type Actor, type Who } from './VfsHandle';
+import { resolveNodeLimits, type NodeLimits } from './nodeLimits';
 
 export class VfsService {
   private nodeStore: NodeStore;
@@ -63,7 +64,24 @@ export class VfsService {
       lockManager: this.lockManager,
       auth: this.auth,
       vfs: this,
+      nodeLimits: resolveNodeLimits(undefined),
     };
+  }
+
+  /**
+   * ノードの数の上限を設定の値から決める（T-0830）。`raw` は `preferences.vfsNodeLimits` をそのまま
+   * （未設定なら undefined）。使えない値は、その欄だけ既定へ倒す（core/vfs/nodeLimits.ts）。投げない。
+   * 次の操作から新しい線が効く。決まった値を返す。
+   */
+  setNodeLimits(raw: unknown): NodeLimits {
+    const limits = resolveNodeLimits(raw);
+    this.context.nodeLimits = limits;
+    return { ...limits };
+  }
+
+  /** いま効いているノードの数の上限 */
+  getNodeLimits(): NodeLimits {
+    return { ...(this.context.nodeLimits ?? resolveNodeLimits(undefined)) };
   }
 
   public setProviderManager(pm: ProviderManager): void {
@@ -458,15 +476,25 @@ export class VfsService {
    * この端末の VFS の容量。`used` は索引（NodeStore）の総量で system の分を含む。
    * `reserved` は system 予約（利用者・ゲストが書ける上限は `max - reserved`。BaseOperation.checkQuota と同じ数）。
    * シェルの表示は percent / isFull を使い、ゲストへは `fs:get_usage` が used / max / reserved だけを配る（T-0354）。
+   * `nodes` はノード（ファイル＋フォルダ。stub・ゴミ箱・system/ 込み）の数と、2 段の上限（T-0830）。
    */
-  getUsage(): { used: number; max: number; reserved: number; percent: number; isFull: boolean } {
+  getUsage(): {
+    used: number;
+    max: number;
+    reserved: number;
+    percent: number;
+    isFull: boolean;
+    nodes: { used: number; warn: number; max: number };
+  } {
     const used = this.nodeStore.getTotalSize();
     const max = VFS_HARD_LIMITS.MAX_STORAGE_BYTES;
     const reserved = VFS_HARD_LIMITS.SYSTEM_RESERVE_BYTES;
     const percent = Math.min(100, (used / max) * 100);
     const isFull = used >= max;
+    const limits = this.getNodeLimits();
+    const nodes = { used: this.nodeStore.getNodeCount(), warn: limits.warn, max: limits.max };
 
-    return { used, max, reserved, percent, isFull };
+    return { used, max, reserved, percent, isFull, nodes };
   }
 
   async readFile(principal: Principal, path: string, opts: ReadOptions = {}): Promise<string> {
