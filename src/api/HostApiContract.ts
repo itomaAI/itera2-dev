@@ -27,6 +27,11 @@ export interface VfsUsage {
   used: number;
   max: number;
   reserved: number;
+  /**
+   * ノード（ファイル＋フォルダ。stub・ゴミ箱・system/ 込み）の数と 2 段の上限（T-0830）。
+   * `used + 作る数 > max` の新規作成は ENOSPC。段（警告・断る）や割合はゲストが決める
+   */
+  nodes: { used: number; warn: number; max: number };
 }
 
 export interface DynamicToolRegistration {

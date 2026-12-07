@@ -320,10 +320,16 @@ export class HostApiRouter {
     );
     t.registerHandler('fs:exists', async ({ path }, sourcePid) => d.vfs.exists(getPrincipal(sourcePid), path));
     // この端末の VFS の容量（バイト）。素の事実 3 つだけを配る。割合や「満杯か」はゲストが自分で決める（T-0354）。
+    // ノードの数と 2 段の上限（nodes）も同じ考えで素の数だけ（T-0830）。
     // パスも中身も漏れないので権限検査は無い。
     t.registerHandler('fs:get_usage', async () => {
       const u = d.vfs.getUsage();
-      return { used: u.used, max: u.max, reserved: u.reserved };
+      return {
+        used: u.used,
+        max: u.max,
+        reserved: u.reserved,
+        nodes: { used: u.nodes.used, warn: u.nodes.warn, max: u.nodes.max },
+      };
     });
     t.registerHandler('fs:get_sync_state', async ({ path }, sourcePid) =>
       d.vfs.getSyncState(getPrincipal(sourcePid), path || ''),

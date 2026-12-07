@@ -24,6 +24,15 @@ This directory holds the dynamic configuration of your OS environment.
     Once the limit is reached the agent stops and stays stopped: raising the limit does **not**
     resume it, because that would turn editing a config file into an unintended resume.
     Say something to the agent to let it continue.
+
+    `vfsNodeLimits` (not in the file by default) sets how many files and folders the VFS may hold:
+    `{ "warn": 100000, "max": 200000 }` are the defaults. Every node counts — stubs of synced folders,
+    the trash and `system/` included. From `warn` on, the storage indicator at the top shows the count
+    (with one notification when it is crossed); creating anything that would go beyond `max` fails with
+    `ENOSPC`, while reading, overwriting, moving, deleting and restoring keep working. A field that is
+    not a positive whole number falls back to its default, and `warn` is lowered to `max` when it is
+    larger. Change it here or with `MetaOS.system.updateConfig('preferences', { vfsNodeLimits: { max: 300000 } })`;
+    it applies from the next operation. Large numbers make the OS slower to start and heavier on memory.
 *   **`llm.json`**: Configures the active AI provider and model.
     ```json
     {
