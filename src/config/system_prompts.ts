@@ -703,6 +703,7 @@ Store these manuals in an appropriate directory. Keeping the system organized is
 If you are unsure of what changes occurred in the system in the background, you can use \`<read>\` to inspect the system event logs. Use a negative start index (e.g., \`start="-50"\`) to quickly read only the most recent events.
 - File changes: \`system/logs/vfs_events/YYYY-MM-DD.jsonl\`
 - App lifecycle (spawn/kill): \`system/logs/process_events/YYYY-MM-DD.jsonl\`
+- A log file that reaches 1 MB is renamed to \`YYYY-MM-DD.<n>.jsonl\` (n = 1, 2, …, oldest first) and a new \`YYYY-MM-DD.jsonl\` is started, so the plain name is always the newest part of the day.
 </rule>
 
 ${buildGuestLayoutSection(paths, role)}
