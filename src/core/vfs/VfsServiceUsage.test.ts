@@ -12,7 +12,9 @@ import { VFS_HARD_LIMITS } from '../../config/constants';
  */
 function makeService(totalSize: number) {
   const svc: any = Object.create(VfsService.prototype);
-  svc.nodeStore = { getTotalSize: () => totalSize };
+  // getNodeCount・context はノードの数の上限（T-0830）が読む。context が空なら既定の線
+  svc.nodeStore = { getTotalSize: () => totalSize, getNodeCount: () => 0 };
+  svc.context = {};
   return svc as VfsService;
 }
 

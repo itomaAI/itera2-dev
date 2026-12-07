@@ -45,6 +45,10 @@ class MemoryNodeStore {
   getTotalSize() {
     return 0;
   }
+  /** ノードの数の上限が見る口（T-0830） */
+  getNodeCount() {
+    return this.memoryMap.size;
+  }
   rebuildIndex() {
     this.childrenIndex.clear();
     for (const n of this.memoryMap.values()) this.add(n);
