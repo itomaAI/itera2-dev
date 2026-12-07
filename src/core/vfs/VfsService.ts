@@ -5,6 +5,7 @@
 
 import {
   SYSTEM_PRINCIPAL,
+  type VfsNode,
   type VfsNodeMeta,
   type VfsStat,
   type ListOptions,
@@ -37,6 +38,7 @@ import { SetAclOp, SetAclRecursiveOp } from './operations/AclOps';
 import type { ProviderManager } from './ProviderManager';
 import { VFS_HARD_LIMITS } from '../../config/constants';
 import { VfsError, isVfsError } from './VfsError';
+import { copyJson } from './copyJson';
 import { VfsHandle, actorOf, type Actor, type Who } from './VfsHandle';
 
 export class VfsService {
@@ -254,50 +256,53 @@ export class VfsService {
       }
     }
 
-    const resultIds: string[] = [];
-    const traverse = (parentId: string | null) => {
-      const children = this.nodeStore.getChildren(parentId);
-      for (const node of children) {
-        if (options.ignoreHidden && (node.flags.isHidden || node.name.startsWith('.'))) continue;
-        else if (!options.ignoreHidden && node.flags.isHidden) continue;
-
+    // 歩きながらパスを作る（親のパス＋名前）。1 件ごとに根まで遡る getPathById は呼ばない（T-1389）。
+    // 根のパスは normalizePath した名前の並びで、getIdByPath がその名前で辿ったものなので getPathById(rootId) と同じ。
+    const { recursive, detail, ignoreHidden } = options;
+    const items: (string | VfsStat)[] = [];
+    const walk = (parentId: string | null, parentPath: string) => {
+      for (const node of this.nodeStore.getChildren(parentId)) {
+        // isHidden は常に飛ばす。ignoreHidden は名前が '.' で始まる物も飛ばす（どちらも下は歩かない）
+        if (node.flags.isHidden) continue;
+        if (ignoreHidden && node.name.startsWith('.')) continue;
         if (!this.auth.hasPermission(principal, node, 'read')) continue;
-        resultIds.push(node.id);
-        if (node.kind === 'directory' && options.recursive) traverse(node.id);
+
+        const p = parentPath ? `${parentPath}/${node.name}` : node.name;
+        items.push(detail ? this._listEntry(node, p) : p);
+        if (node.kind === 'directory' && recursive) walk(node.id, p);
       }
     };
-    traverse(rootId);
+    walk(rootId, rootPath);
 
-    return resultIds
-      .map((id) => {
-        const p = this.pathResolver.getPathById(id);
-        if (options.detail) {
-          const node = this.nodeStore.getNode(id)!;
-          return {
-            id: node.id,
-            path: p,
-            name: node.name,
-            kind: node.kind,
-            size: node.meta.size,
-            createdAt: node.meta.createdAt,
-            updatedAt: node.meta.updatedAt,
-            mimeType: node.meta.mimeType,
-            version: node.meta.version,
-            hash: node.meta.hash,
-            syncState: node.meta.syncState,
-            flags: JSON.parse(JSON.stringify(node.flags)),
-            acl: JSON.parse(JSON.stringify(node.acl)),
-          } as VfsStat;
-        }
-        return p;
-      })
-      .sort((a, b) => {
-        const strA = typeof a === 'string' ? a : (a as VfsStat).path;
-        const strB = typeof b === 'string' ? b : (b as VfsStat).path;
-        return strA.localeCompare(strB);
-      });
+    // 並びは今までと同じ String#localeCompare（既定のロケール）。localeCompare は呼ぶたびに比べる規則を作り直すので、
+    // 同じ規則（引数なしの Intl.Collator）を 1 つ作って使い回す。Array#sort は安定で、入れる順（歩く順）も前と同じ。
+    const compare = new Intl.Collator().compare;
+    if (detail) (items as VfsStat[]).sort((a, b) => compare(a.path, b.path));
+    else (items as string[]).sort(compare);
+    return items;
   }
 
+  /**
+   * listFiles の detail の 1 件（13 欄。stat() と違い、ゴミ箱の欄・管轄の印は付けない）。
+   * flags・acl は繋がっていない写し（返した物を書き換えても索引は変わらない）。写し方は JSON の往復と同じ結果（copyJson）。
+   */
+  private _listEntry(node: VfsNode, path: string): VfsStat {
+    return {
+      id: node.id,
+      path,
+      name: node.name,
+      kind: node.kind,
+      size: node.meta.size,
+      createdAt: node.meta.createdAt,
+      updatedAt: node.meta.updatedAt,
+      mimeType: node.meta.mimeType,
+      version: node.meta.version,
+      hash: node.meta.hash,
+      syncState: node.meta.syncState,
+      flags: copyJson(node.flags),
+      acl: copyJson(node.acl),
+    };
+  }
   private _filterTreeByPermission(principal: Principal, nodes: TreeNode[]): TreeNode[] {
     if (principal.type === 'system') return nodes;
     return nodes.filter((node) => {
