@@ -135,6 +135,13 @@ Use this space to process complex reasoning step-by-step (think out loud) before
 </define_tag>
 `;
 
+/**
+ * The order of the body is deliberate (T-1393 / T-1394): a three-line output protocol, then the reference text
+ * (identity, environment, tools, start, basic tags, host messages), and the LPML rules with the shape of a turn last,
+ * closest to where the model starts writing. Measured with lpml_lab (docs: T-1393): moving the unchanged rules to the
+ * end alone more than halved the LPML deviations of the models that drift; turn_structure removed most of the rest.
+ * system_prompts.layout.test.ts holds the order. New reference text goes above section 6, not after it.
+ */
 export function buildSystemPrompt(options: SystemPromptOptions = {}): string {
   const { thinkingTag = false, paths = EMPTY_GUEST_PATHS, role = 'root' } = options;
   const part = ROLE_PARTS[role];
