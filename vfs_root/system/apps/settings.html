@@ -155,6 +155,41 @@
               </p>
             </div>
 
+            <div>
+              <label class="block text-xs font-bold text-text-muted uppercase mb-1.5">Files and Folders Limit</label>
+              <div class="grid grid-cols-2 gap-4 md:w-1/2">
+                <input
+                  type="number"
+                  id="config-vfsNodeLimits-warn"
+                  data-category="preferences"
+                  data-key="vfsNodeLimits.warn"
+                  data-empty="null"
+                  min="1"
+                  step="1"
+                  title="Warn"
+                  class="w-full font-mono bg-card border border-border-main rounded-lg px-3 py-2 text-sm text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition shadow-inner"
+                  placeholder="100000"
+                />
+                <input
+                  type="number"
+                  id="config-vfsNodeLimits-max"
+                  data-category="preferences"
+                  data-key="vfsNodeLimits.max"
+                  data-empty="null"
+                  min="1"
+                  step="1"
+                  title="Max"
+                  class="w-full font-mono bg-card border border-border-main rounded-lg px-3 py-2 text-sm text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition shadow-inner"
+                  placeholder="200000"
+                />
+              </div>
+              <p class="text-[10px] text-text-muted mt-1.5 opacity-80">
+                Warn / Max: how many files and folders this device's VFS may hold (stubs, trash and system/ included).
+                From Warn the storage bar shows the count; beyond Max, new files and folders are refused. Empty =
+                default.
+              </p>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label class="block text-xs font-bold text-text-muted uppercase mb-1.5">Provider</label>
@@ -571,6 +606,12 @@
           // 0 は「無制限」を意味する正当な値なので、|| で既定値へ倒してはならない。
           DOM('config-maxContinuousTools').value =
             typeof configs.preferences.maxContinuousTools === 'number' ? configs.preferences.maxContinuousTools : 50;
+          // ノードの数の上限（T-0830）。正の整数だけを欄に出す（ほかは空 ＝ 既定。倒すのは OS）
+          const nodeLimits = configs.preferences.vfsNodeLimits;
+          for (const k of ['warn', 'max']) {
+            const v = nodeLimits && typeof nodeLimits === 'object' ? nodeLimits[k] : undefined;
+            DOM(`config-vfsNodeLimits-${k}`).value = Number.isSafeInteger(v) && v > 0 ? v : '';
+          }
           DOM('config-network-proxyUrl').value = configs.network.proxyUrl || '';
           DOM('config-network-allowCredentialsWithProxy').checked = !!configs.network.allowCredentialsWithProxy;
 
@@ -637,8 +678,10 @@
         } else if (e.target.type === 'number') {
           // 入力途中（空文字・'-' だけ）を保存すると、設定が壊れた値で上書きされる。
           const parsed = Number(e.target.value);
-          if (e.target.value.trim() === '' || !Number.isFinite(parsed)) return;
-          val = Math.trunc(parsed);
+          // data-empty="null" の欄は、空にすると null（＝ 既定へ戻す。T-0830 の数の上限）
+          if (e.target.value.trim() === '' && e.target.getAttribute('data-empty') === 'null') val = null;
+          else if (e.target.value.trim() === '' || !Number.isFinite(parsed)) return;
+          else val = Math.trunc(parsed);
         } else {
           val = e.target.value;
         }
@@ -648,7 +691,7 @@
         if (parts.length === 1) {
           targetObj[parts[0]] = val;
         } else if (parts.length === 2) {
-          if (!targetObj[parts[0]]) targetObj[parts[0]] = {};
+          if (!targetObj[parts[0]] || typeof targetObj[parts[0]] !== 'object') targetObj[parts[0]] = {};
           targetObj[parts[0]][parts[1]] = val;
         }
 
@@ -661,6 +704,8 @@
         'config-agentName',
         'config-language',
         'config-maxContinuousTools',
+        'config-vfsNodeLimits-warn',
+        'config-vfsNodeLimits-max',
         'config-network-proxyUrl',
         'config-network-allowCredentialsWithProxy',
         'config-app-locale',
