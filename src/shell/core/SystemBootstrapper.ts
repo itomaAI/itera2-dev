@@ -74,6 +74,7 @@ import { VfsFsck } from '../../core/vfs/VfsFsck';
 import { LocaleService } from '../services/LocaleService';
 import { t } from '../../i18n/i18n';
 import { i18n } from '../../i18n/i18n';
+import { wireNodeLimits } from './nodeLimitsWiring';
 
 export class SystemBootstrapper {
   public static async boot(): Promise<void> {
@@ -148,6 +149,8 @@ export class SystemBootstrapper {
     // ==========================================
     const configManager = new ConfigManager(vfs, eventBus, configLayers);
     await configManager.loadAll();
+    // ノードの数の上限（T-0830）。設定の値をそのまま渡す（倒すのは VFS。壊れていても投げない）
+    wireNodeLimits(vfs, configManager);
 
     const appRegistry = new AppRegistry(vfs, eventBus, registryLayers);
     await appRegistry.loadAll();
