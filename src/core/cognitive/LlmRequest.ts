@@ -51,9 +51,13 @@ export function isBlankMessage(message: LlmMessage): boolean {
  * - `missing`: VFS に実体が無い
  * - `no_credentials`: 送信先へ上げるための鍵が無い（未設定・失効など）
  * - `upload_failed`: 上げることそのものが失敗した
+ * - `dimensions`: 画像の辺（px）が、この上流の上限（`limitPx`）を超える。`note` は、その上限が効く訳（要求の画像の枚数で上限が変わる上流）
  */
 export type MediaFailure =
-  { reason: 'mime' } | { reason: 'size'; limitMB: number } | { reason: 'missing' | 'no_credentials' | 'upload_failed' };
+  | { reason: 'mime' }
+  | { reason: 'size'; limitMB: number }
+  | { reason: 'missing' | 'no_credentials' | 'upload_failed' }
+  | { reason: 'dimensions'; width: number; height: number; limitPx: number; note?: string };
 
 /** 各社の本文を作るときに要るもの（要求そのものではなく、作る場の側の事情） */
 export interface RenderEnv {
@@ -75,7 +79,11 @@ export class LlmMediaError extends Error {
 
   constructor(media: MediaRef, failure: MediaFailure) {
     const why =
-      failure.reason === 'size' ? `it exceeds the size limit (${failure.limitMB}MB)` : `reason: ${failure.reason}`;
+      failure.reason === 'size'
+        ? `it exceeds the size limit (${failure.limitMB}MB)`
+        : failure.reason === 'dimensions'
+          ? `it is ${failure.width}x${failure.height} px and the limit is ${failure.limitPx} px per side`
+          : `reason: ${failure.reason}`;
     super(`The file '${media.path}' (${media.mimeType}) cannot be sent to this model: ${why}.`);
     this.name = 'LlmMediaError';
     this.media = media;
