@@ -8,7 +8,7 @@
  *   - 道具の見え方 … システムの道具 → 自分の台帳 → 与えられた組（作る者が渡す。T-0912）
  *   - 道具に渡す取っ手 … fs（役割と個体の印が焼き込まれている）と、会話の口のうち道具に見せる分
  *   - 名乗り … LLM の台帳と道具の記録に出る id、生成に添える会話の id
- *   - 道具の定義を会話に置く … 登録で台帳に「待ち」が出来たら、少し待ってまとめて置く（T-0912 段 3。起こさない）
+ *   - 道具の定義を会話に置く … 登録で台帳に出来た「待ち」を、エンジンが会話を読む直前にまとめて置く（T-0912 段 3・T-1403。起こさない）
  * プロンプトと上流（engine.projector・engine.llm）は、設定を知る側（CognitiveManager）が差す。
  * 画面とプロセス（extraContext.shell）はエンジンのものではないので、組み立てが後から差す。
  *
@@ -26,7 +26,6 @@ import type { EngineConfigReader } from '../sys/engineConfig';
 import type { Translator } from '../cognitive/Translator';
 import type { WakePolicy } from '../../config/wake_policy';
 import { ROLE_PARTS, type PromptRole } from '../../config/system_prompts';
-import { TOOL_ANNOUNCE_DELAY_MS } from '../../config/tool_announce';
 import { toolsRegisteredEvent } from '../state/conversationEvents';
 import { Engine, type StopOptions } from './Engine';
 import type { ToolGrant, ToolRegistry, ToolView } from './ToolRegistry';
@@ -73,8 +72,6 @@ export interface EngineBundleSpec {
   /** 起床の方針とデバウンス。省けば配布物の定数（試験だけが差し替える） */
   wakePolicy?: WakePolicy;
   wakeDebounceMs?: number;
-  /** 登録された道具の定義を会話に置くまでの待ち。省けば配布物の定数（試験だけが差し替える） */
-  toolAnnounceDelayMs?: number;
 }
 
 /** 状態の材料（MetaOS.chat.status・/status が同じ形に整える） */
@@ -167,19 +164,16 @@ export function createEngineBundle(spec: EngineBundleSpec): EngineBundle {
     return turn;
   };
 
-  // 道具の定義を会話に置く（T-0912 段 3）。登録で台帳に待ちが出来たら、少し待って（1 つのプロセスが続けて登録する分をまとめる。
-  // 締切は先着で、あとの登録では延びない）、待ちを引いて 1 つのターンに置く。同じ定義の登録し直しは待ちにならないので、何も置かない
-  const announceDelay = spec.toolAnnounceDelayMs ?? TOOL_ANNOUNCE_DELAY_MS;
-  let announceTimer: ReturnType<typeof setTimeout> | null = null;
-  tools.onDefinitionsPending(() => {
-    if (disposed || announceTimer !== null) return;
-    announceTimer = setTimeout(() => {
-      announceTimer = null;
-      if (disposed) return;
-      const event = toolsRegisteredEvent(tools.takePendingDefinitions());
-      if (event) place(event.content, event.meta);
-    }, announceDelay);
-  });
+  // 道具の定義を会話に置く（T-0912 段 3・T-1403）。登録で台帳に待ちが出来ても、その場では置かない。エンジンが起きて会話を読む
+  // 直前に、待ちを引いて 1 つのターンに置く。読む者が居ない間は、会話に何も足さない（開いて閉じただけの起動では、定義は積もらない）。
+  // 同じ定義の登録し直しは待ちにならないので、何も置かない。
+  // 聞く者として名乗るのは、台帳が待ちを付けるのが、聞く者の居るエンジンだけだから（知らせでは何もしない。引くのは読む直前）
+  tools.onDefinitionsPending(() => {});
+  engine.beforeProjection = () => {
+    if (disposed) return;
+    const event = toolsRegisteredEvent(tools.takePendingDefinitions());
+    if (event) place(event.content, event.meta);
+  };
   // 会話が空になった・入れ替わったら、渡した定義はもう会話に無いので、控えを捨てる（見るのは履歴の出来事で、文ではない）。
   // 積み直すなら、会話の口がこのあと全部引く（restoreDefinitions）ので、控えは入り直す
   const stopWatchingHistory = history.on('change', (change) => {
@@ -257,8 +251,6 @@ export function createEngineBundle(spec: EngineBundleSpec): EngineBundle {
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (announceTimer !== null) clearTimeout(announceTimer);
-      announceTimer = null;
       stopWatchingHistory();
       engine.dispose();
       tools.dispose();

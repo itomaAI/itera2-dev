@@ -343,7 +343,7 @@ describe('EngineManager: 作る', () => {
     expect(g.bundle.tools.listToolSets().map((s) => s.id)).toEqual(['helper', 'web']);
   });
 
-  it('与えた組にあとから入った道具の定義は、サブの会話に置かれ、持ち主に turn_placed で届く。起こし直しでは置かれない（T-0912 段 3）', async () => {
+  it('与えた組にあとから入った道具の定義は、サブが会話を読む直前に置かれ、持ち主に turn_placed で届く。起こし直しでは置かれない（T-0912 段 3・T-1403）', async () => {
     const w = world();
     const def = (name: string) => `<define_tag name="${name}">${name}</define_tag>`;
     const reg = (name: string) =>
@@ -353,25 +353,37 @@ describe('EngineManager: 作る', () => {
     await settle();
     expect(e.bundle.history.get()).toHaveLength(1); // 始まりの定義（search）
 
+    /** サブの会話に、登録で置かれた定義のターン */
+    const registered = () =>
+      e.bundle.history.get().filter((t) => String(t.content).includes('[System: Dynamic Tools Registered]'));
+    const talk = async () => {
+      await e.bundle.post('user', 'go', { trigger_llm: true });
+      await settle();
+    };
+
+    // 登録されても、読む者が居ない間は置かない
     reg('fetch');
     await settle();
-    const turns = e.bundle.history.get();
-    expect(turns).toHaveLength(2);
-    expect(turns[1].content).toContain('[System: Dynamic Tools Registered]');
-    expect(turns[1].content).toContain(def('fetch'));
-    expect(turns[1].content).not.toContain(def('search'));
+    expect(e.bundle.history.get()).toHaveLength(1);
+    expect(w.equips[0].generateStream).not.toHaveBeenCalled();
+
+    // 起きて読む直前に置く
+    await talk();
+    expect(registered()).toHaveLength(1);
+    expect(registered()[0].content).toContain(def('fetch'));
+    expect(registered()[0].content).not.toContain(def('search'));
     const placedIds = w.notices
       .filter((n) => n.engineId === e.id && n.event === 'turn_placed')
       .map((n) => (n.data as any).turn.id);
-    expect(placedIds).toContain(turns[1].id);
-    expect(w.equips[0].generateStream).not.toHaveBeenCalled();
+    expect(placedIds).toContain(registered()[0].id);
+    expect(w.equips[0].generateStream).toHaveBeenCalledTimes(1);
 
     // 道具を持つプロセスの起こし直し: 組が消えて、同じ定義で登録し直す
     w.registry.removeToolsByPid('web');
     reg('search');
     reg('fetch');
-    await settle();
-    expect(e.bundle.history.get()).toHaveLength(2);
+    await talk();
+    expect(registered()).toHaveLength(1);
 
     // 空にして積み直すと、定義は 1 度だけ入り直る（積み直しの分。待ちからは入らない）
     await e.bundle.reset({ restoreTools: true });

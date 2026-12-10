@@ -9,7 +9,6 @@ import { ROOT_ENGINE_ID, TurnType } from './Engine';
 import { ToolRegistry, type ToolGrant } from './ToolRegistry';
 import { HistoryManager } from '../state/HistoryManager';
 import { Translator } from '../cognitive/Translator';
-import { TOOL_ANNOUNCE_DELAY_MS } from '../../config/tool_announce';
 
 function world() {
   /** 道具の記録（tool_events に書かれる行） */
@@ -320,7 +319,7 @@ describe('createEngineBundle: 束の口（T-0903）', () => {
   });
 });
 
-describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3）', () => {
+describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3・T-1403）', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -334,18 +333,33 @@ describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3�
     h.b.tools.registerDynamicTool(name, pid, { description: name, definition: def(name, body) });
   /** その束の会話に置かれた、定義のターン */
   const placed = (h: any) => h.history.get().filter((t: any) => t.meta?.eventType === 'tool_available');
+  /** 話しかけて、起きて、止まるまで */
+  const talk = async (h: any) => {
+    await h.b.post('user', 'go', { trigger_llm: true });
+    await settle();
+  };
 
-  it('登録されると、少し待ってから 1 つのターンにまとめて置く。起こさない・turn_placed を知らせる', async () => {
+  it('登録されても、その場では置かない。エンジンが起きて会話を読む直前に、1 つのターンにまとめて置く。置いても起こさない・turn_placed を知らせる', async () => {
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     reg(root, 'web', 'search');
-    await vi.advanceTimersByTimeAsync(TOOL_ANNOUNCE_DELAY_MS - 1);
     reg(root, 'web', 'fetch');
-    expect(placed(root)).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    // 読む者が居ない間は、会話に何も足さない
+    expect(root.history.get()).toEqual([]);
+    expect(root.generateStream).not.toHaveBeenCalled();
+
+    // 投影のときには、定義のターンがもう会話に在る（この回のモデルが読む）
+    let atProjection: any[] = [];
+    root.createContext.mockImplementationOnce(async () => {
+      atProjection = placed(root);
+      return [];
+    });
+    await talk(root);
 
     const turns = placed(root);
     expect(turns).toHaveLength(1);
+    expect(atProjection.map((t) => t.id)).toEqual([turns[0].id]);
     expect(turns[0].role).toBe('system');
     expect(turns[0].content).toBe(
       `<event type="tool_available">\n[System: Dynamic Tools Registered]\nThe following tools are now available from running processes:\n` +
@@ -353,26 +367,69 @@ describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3�
     );
     expect(turns[0].meta).toMatchObject({ type: 'tool_available', eventType: 'tool_available', trigger_llm: false });
     expect(root.events.filter(([n]) => n === 'turn_placed').map(([, d]) => d.turn.id)).toEqual([turns[0].id]);
+    // 並びは 発言 → 定義 → モデル。定義を置いたことでは起きない（生成は発言の 1 回だけ）
+    const kinds = root.history.get().map((t: any) => (t.meta?.eventType === 'tool_available' ? 'defs' : t.role));
+    expect(kinds.slice(0, 3)).toEqual(['user', 'defs', 'model']);
+    expect(root.generateStream).toHaveBeenCalledTimes(1);
+  });
 
+  it('保存された会話を戻したあと（起動）に道具が登録されても、話しかけるまで会話は増えない。何度開いても同じ（T-1403）', async () => {
+    const earlier = new HistoryManager();
+    earlier.append('user', 'earlier', { trigger_llm: false });
+    const saved = earlier.get();
+    for (let open = 0; open < 3; open++) {
+      const w = world();
+      const root = w.bundle(ROOT_ENGINE_ID);
+      root.history.load(saved);
+      reg(root, 'web', 'search');
+      reg(root, 'git', 'git');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(root.history.get()).toHaveLength(saved.length);
+      expect(root.events.filter(([n]) => n === 'turn_placed')).toEqual([]);
+      root.b.dispose();
+    }
+  });
+
+  it('起きない評価（未読が無い）では置かない', async () => {
+    const w = world();
+    const root = w.bundle(ROOT_ENGINE_ID);
+    reg(root, 'web', 'search');
+    root.b.wake();
     await settle();
-    expect(root.generateStream).not.toHaveBeenCalled();
-    expect(root.history.get()).toHaveLength(1);
+    expect(root.names()).toContain('loop_stop');
+    expect(root.history.get()).toEqual([]);
+
+    await talk(root);
+    expect(placed(root)).toHaveLength(1);
+  });
+
+  it('置く口が失敗しても、回は続く', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const w = world();
+    const root = w.bundle(ROOT_ENGINE_ID);
+    root.b.engine.beforeProjection = () => {
+      throw new Error('boom');
+    };
+    await talk(root);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(root.generateStream).toHaveBeenCalledTimes(1);
+    expect(root.names().filter((n) => n === 'loop_stop')).toHaveLength(1);
   });
 
   it('同じ定義の登録し直し（プロセスの起こし直し）では置かない。定義が変われば置く', async () => {
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
     expect(placed(root)).toHaveLength(1);
 
     w.registry.removeToolsByPid('web');
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
     expect(placed(root)).toHaveLength(1);
 
     reg(root, 'web', 'search', 'v2');
-    await settle();
+    await talk(root);
     expect(placed(root)).toHaveLength(2);
     expect(placed(root)[1].content).toContain(def('search', 'v2'));
   });
@@ -381,20 +438,20 @@ describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3�
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
 
-    // 空にして、積み直さない（定義は会話に無い）→ 起こし直しで入る
+    // 空にして、積み直さない（定義は会話に無い）→ 起こし直しのあと、読む直前に入る
     root.history.clear();
     w.registry.removeToolsByPid('web');
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
     expect(placed(root)).toHaveLength(1);
 
-    // 入れ替えて、積み直さない → 起こし直しで入る
+    // 入れ替えて、積み直さない → 起こし直しのあと、読む直前に入る
     root.history.load([]);
     w.registry.removeToolsByPid('web');
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
     expect(placed(root)).toHaveLength(1);
 
     // 入れ替えて、会話の口が全部引いた（積み直した）→ 起こし直しでは入らない
@@ -402,40 +459,46 @@ describe('createEngineBundle: 道具の定義を会話に置く（T-0912 段 3�
     expect(root.b.tools.restoreDefinitions()).toHaveLength(1);
     w.registry.removeToolsByPid('web');
     reg(root, 'web', 'search');
-    await settle();
+    await talk(root);
     expect(placed(root)).toEqual([]);
   });
 
-  it('与えられた組に入った道具は、与えられた束の会話にも置く。与えられていない束には置かない', async () => {
+  it('与えられた組に入った道具は、与えられた束の会話にも置く（その束が読む直前に）。与えられていない束には置かない', async () => {
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     reg(root, 'web', 'search');
     reg(root, 'mailer', 'mail');
-    await settle();
+    await talk(root);
     const sub = w.bundle('e1', { from: ROOT_ENGINE_ID, toolsets: ['web'] });
     const other = w.bundle('e2');
     sub.b.tools.restoreDefinitions(); // 始まりに、会話の口が全部引く
 
     reg(root, 'web', 'fetch');
     reg(root, 'mailer', 'send');
-    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(placed(sub)).toEqual([]);
+    expect(placed(root)).toHaveLength(1);
+
+    await talk(sub);
+    await talk(other);
+    await talk(root);
     expect(placed(sub)).toHaveLength(1);
     expect(placed(sub)[0].content).toContain(def('fetch'));
     expect(placed(sub)[0].content).not.toContain('name="search"');
     expect(placed(sub)[0].content).not.toContain('name="send"');
     expect(sub.events.filter(([n]) => n === 'turn_placed')).toHaveLength(1);
-    expect(sub.generateStream).not.toHaveBeenCalled();
+    expect(sub.generateStream).toHaveBeenCalledTimes(1);
     expect(placed(other)).toEqual([]);
     expect(placed(root)).toHaveLength(2);
   });
 
-  it('畳むと、待っていた知らせは置かれない', async () => {
+  it('畳むと、待っていた定義は置かれない', async () => {
     const w = world();
     const root = w.bundle(ROOT_ENGINE_ID);
     const sub = w.bundle('e1', { from: ROOT_ENGINE_ID, toolsets: ['web'] });
     reg(root, 'web', 'search');
     sub.b.dispose();
-    await settle();
+    await talk(root);
     expect(sub.history.get()).toEqual([]);
     expect(placed(root)).toHaveLength(1);
   });
