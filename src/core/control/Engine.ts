@@ -99,6 +99,12 @@ export class Engine {
    * 知っているのは SessionManager なので、組み立て（SystemBootstrapper）が差す。無ければ tag は書かれない。
    */
   public sessionTag: (() => string | null) | null = null;
+  /**
+   * 投影の直前に呼ぶ口（T-1403）。起きると決まって、会話を読む直前に、回ごとに 1 度呼ぶ。
+   * 束が、台帳で待っている道具の定義を会話に置くのに使う（置いたターンは、この回の投影に入る）。
+   * 起きなかった回（idle・未設定・連続実行の上限）では呼ばない。失敗しても回は続ける。
+   */
+  public beforeProjection: (() => void) | null = null;
 
   public isRunning: boolean = false;
   private abortController: AbortController | null = null;
@@ -491,6 +497,15 @@ export class Engine {
         // UI の "Processing..." を解除する者がいなくなる。
         this._emit('loop_stop', { reason: 'max_tools' });
         return;
+      }
+
+      // 読む直前に置くもの（道具の定義）を置かせる（T-1403）
+      if (this.beforeProjection) {
+        try {
+          this.beforeProjection();
+        } catch (e) {
+          console.warn('[Engine] beforeProjection failed:', e);
+        }
       }
 
       // ここで束を閉じる。この投影に入らなかった結果は、枠ではなく新しいターンへ届く
