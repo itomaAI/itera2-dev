@@ -72,8 +72,6 @@ export interface EngineBundleSpec {
   /** 起床の方針とデバウンス。省けば配布物の定数（試験だけが差し替える） */
   wakePolicy?: WakePolicy;
   wakeDebounceMs?: number;
-  /** 登録された道具の定義を会話に置くまでの待ち。省けば配布物の定数（試験だけが差し替える） */
-  toolAnnounceDelayMs?: number;
 }
 
 /** 状態の材料（MetaOS.chat.status・/status が同じ形に整える） */
