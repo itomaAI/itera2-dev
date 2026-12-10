@@ -11,6 +11,7 @@ import type { VfsService } from '../vfs/VfsService';
 import type { MediaRef } from '../types/content';
 import type { Principal } from '../vfs/types';
 import { blobToBase64 } from '../../utils/binary';
+import { imageSizeOfBlob, type ImageSize } from './imageSize';
 import type { RelayTransport } from './adapters/BaseAdapter';
 import {
   isBlankMessage,
@@ -42,7 +43,36 @@ export function documentTitle(path: string): string {
   return (path || '').split('/').pop() || path;
 }
 
-export type MediaAttachResult<T> = { ok: true; value: T } | { ok: false; reason: MediaAttachFailure };
+/** 辺が上限を超える画像（T-0754）。寸法と上限を持って返る（注記に書くため） */
+export interface OversizedImage {
+  ok: false;
+  reason: 'dimensions';
+  width: number;
+  height: number;
+  limitPx: number;
+  note?: string;
+}
+
+export type MediaAttachResult<T> = { ok: true; value: T } | { ok: false; reason: MediaAttachFailure } | OversizedImage;
+
+/** 要求の全体を見ないと決まらないこと（添付 1 つを解くときに渡す） */
+export interface RenderScope {
+  /** この要求に入っている画像の添付の数。送れずに注記に替わるものも数える（多めに数える側に倒す） */
+  imagesInRequest: number;
+}
+
+const NO_SCOPE: RenderScope = { imagesInRequest: 0 };
+
+/** 要求に入っている画像の添付を数える */
+export function countImages(request: LlmRequest): number {
+  let n = 0;
+  for (const message of request.messages) {
+    for (const part of message.parts) {
+      if (!isTextPart(part) && (part.media.mimeType || '').startsWith('image/')) n++;
+    }
+  }
+  return n;
+}
 
 /** base64 は 3 バイトを 4 文字にするので、送信サイズは元の 4/3 になる。 */
 export const BASE64_EXPANSION_RATIO = 4 / 3;
@@ -66,7 +96,7 @@ export abstract class BaseRenderer {
   protected abstract textPart(text: string): any;
 
   /** 送れると分かった添付を、この上流の部品にする（器の形が違うので、部品そのものを返す）。 */
-  protected abstract resolveMedia(media: MediaRef, env: RenderEnv): Promise<MediaAttachResult<any>>;
+  protected abstract resolveMedia(media: MediaRef, env: RenderEnv, scope: RenderScope): Promise<MediaAttachResult<any>>;
 
   /**
    * 1 件のメッセージの部品を、この上流の器へ写す。
@@ -75,7 +105,7 @@ export abstract class BaseRenderer {
    * （`env.mediaFallback`）: 代わりの文が返ればそれを文字の部品として入れ、無ければ失敗する。
    * **黙って落とすことはしない。**
    */
-  protected async renderParts(message: LlmMessage, env: RenderEnv): Promise<any[]> {
+  protected async renderParts(message: LlmMessage, env: RenderEnv, scope: RenderScope = NO_SCOPE): Promise<any[]> {
     const parts: any[] = [];
     for (const part of message.parts) {
       if (env.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -95,11 +125,50 @@ export abstract class BaseRenderer {
         continue;
       }
 
-      const resolved = await this.resolveMedia(media, env);
-      if (resolved.ok) parts.push(resolved.value);
-      else parts.push(this.textPart(this.unsendable(media, { reason: resolved.reason }, env)));
+      const resolved = await this.resolveMedia(media, env, scope);
+      if (resolved.ok) {
+        parts.push(resolved.value);
+        continue;
+      }
+      const failure: MediaFailure =
+        resolved.reason === 'dimensions'
+          ? {
+              reason: 'dimensions',
+              width: resolved.width,
+              height: resolved.height,
+              limitPx: resolved.limitPx,
+              ...(resolved.note ? { note: resolved.note } : {}),
+            }
+          : { reason: resolved.reason };
+      parts.push(this.textPart(this.unsendable(media, failure, env)));
     }
     return parts;
+  }
+
+  /**
+   * 画像 1 枚の辺の上限（px）と、その上限が効く訳。上限を持たない上流は null（寸法を見ない）。
+   * 上限は上流の仕様の写しなので、持つ上流が自分の所に定数で置く。
+   */
+  protected imageEdgeLimit(_scope: RenderScope): { px: number; note?: string } | null {
+    return null;
+  }
+
+  /**
+   * 送ろうとしている画像の寸法が、この上流の辺の上限を超えるか（T-0754）。超えなければ null。
+   * 寸法が分からない（null）ものは止めない。見る寸法は、実際に送るバイトのもの（解く所が、読んだ Blob から測って渡す）。
+   */
+  protected oversizedImage(size: ImageSize | null, scope: RenderScope): OversizedImage | null {
+    const limit = this.imageEdgeLimit(scope);
+    if (!limit || !size) return null;
+    if (size.width <= limit.px && size.height <= limit.px) return null;
+    return {
+      ok: false,
+      reason: 'dimensions',
+      width: size.width,
+      height: size.height,
+      limitPx: limit.px,
+      ...(limit.note ? { note: limit.note } : {}),
+    };
   }
 
   private unsendable(media: MediaRef, failure: MediaFailure, env: RenderEnv): string {
@@ -487,6 +556,15 @@ export class AnthropicRenderer extends BaseRenderer {
   public static readonly INLINE_IMAGE_LIMIT_BYTES = 5_242_880;
   public static readonly INLINE_DOCUMENT_LIMIT_MB = 32;
 
+  /**
+   * 画像 1 枚の辺の上限（px）。超える画像が 1 枚でも入っていると、要求ごと断られる（履歴は毎回送り直すので、会話が死ぬ）。
+   * 1 つの要求に画像が MANY_IMAGES 枚を超えて入ると、上限は小さい方になる。
+   * 出どころ: https://platform.claude.com/docs/en/build-with-claude/vision （2026-12-10 に見た値。上流の仕様の写しなので、変わったらここを直す）
+   */
+  public static readonly IMAGE_EDGE_LIMIT_PX = 8000;
+  public static readonly MANY_IMAGES = 20;
+  public static readonly IMAGE_EDGE_LIMIT_MANY_PX = 2000;
+
   public static readonly DEFAULT_CAPABILITIES: LlmCapabilities = {
     // 添付は本文に base64 で載せる。Files API（別端点）はブラウザから叩けないため使わない。
     // 実効の上限は種別ごとに getMaxMediaSizeMB() が決める。ここは緩い側（文書）を
@@ -523,15 +601,25 @@ export class AnthropicRenderer extends BaseRenderer {
     this.relay = relay;
   }
 
+  protected imageEdgeLimit(scope: RenderScope): { px: number; note?: string } {
+    if (scope.imagesInRequest <= AnthropicRenderer.MANY_IMAGES) return { px: AnthropicRenderer.IMAGE_EDGE_LIMIT_PX };
+    return {
+      px: AnthropicRenderer.IMAGE_EDGE_LIMIT_MANY_PX,
+      note: `a request that holds more than ${AnthropicRenderer.MANY_IMAGES} images (this conversation holds ${scope.imagesInRequest})`,
+    };
+  }
+
   async render(request: LlmRequest, env: RenderEnv): Promise<any> {
     const rawMessages: any[] = [];
+    // 画像の辺の上限は、要求に入っている画像の枚数で変わる
+    const scope: RenderScope = { imagesInRequest: countImages(request) };
 
     for (const message of request.messages) {
       if (env.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       // 空白だけの発話は「無かったこと」にする（T-0074）。
       // Anthropic は空のテキストブロックを含む履歴を 400 で拒む。
       if (isBlankMessage(message)) continue;
-      const contentParts = await this.renderParts(message, env);
+      const contentParts = await this.renderParts(message, env, scope);
       if (contentParts.length === 0) continue;
       rawMessages.push({ role: message.role === 'model' ? 'assistant' : 'user', content: contentParts });
     }
@@ -564,8 +652,8 @@ export class AnthropicRenderer extends BaseRenderer {
     return { type: 'text', text: text };
   }
 
-  protected resolveMedia(media: MediaRef, env: RenderEnv): Promise<MediaAttachResult<any>> {
-    return this._resolveMediaFileAnthropic(media, env);
+  protected resolveMedia(media: MediaRef, env: RenderEnv, scope: RenderScope): Promise<MediaAttachResult<any>> {
+    return this._resolveMediaFileAnthropic(media, env, scope);
   }
 
   /**
@@ -580,14 +668,22 @@ export class AnthropicRenderer extends BaseRenderer {
    * 上げたファイルには寿命があり、失効・削除された添付を 1 つでも参照すると、
    * そのリクエストは推論の前に丸ごと失敗する（履歴は毎ターン送り直すので、会話が死ぬ）。
    */
-  private async _resolveMediaFileAnthropic(mediaObj: any, env: RenderEnv): Promise<MediaAttachResult<any>> {
+  private async _resolveMediaFileAnthropic(
+    mediaObj: any,
+    env: RenderEnv,
+    scope: RenderScope = NO_SCOPE,
+  ): Promise<MediaAttachResult<any>> {
     // 中継があるときだけ、運営の鍵の側の Files API を中継経由で使う（T-0623）。無ければ従来どおり埋め込み
-    if (this.relay) return this._resolveAnthropicViaRelay(mediaObj, env, this.relay);
-    return this._resolveInlineBlock(mediaObj, env);
+    if (this.relay) return this._resolveAnthropicViaRelay(mediaObj, env, this.relay, scope);
+    return this._resolveInlineBlock(mediaObj, env, scope);
   }
 
-  /** 本文へ埋め込む（従来の経路そのもの）。 */
-  private async _resolveInlineBlock(mediaObj: any, env: RenderEnv): Promise<MediaAttachResult<any>> {
+  /** 本文へ埋め込む（従来の経路そのもの）。画像は、読んだバイトの寸法を見てから載せる（T-0754） */
+  private async _resolveInlineBlock(
+    mediaObj: any,
+    env: RenderEnv,
+    scope: RenderScope = NO_SCOPE,
+  ): Promise<MediaAttachResult<any>> {
     if (!env.vfs.exists(env.principal, mediaObj.path)) return { ok: false, reason: 'missing' };
     if (env.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -609,6 +705,11 @@ export class AnthropicRenderer extends BaseRenderer {
         };
       }
 
+      if (mimeType.startsWith('image/')) {
+        const oversized = this.oversizedImage(await imageSizeOfBlob(blob), scope);
+        if (oversized) return oversized;
+      }
+
       const base64 = await this._blobToBase64(blob);
       return { ok: true, value: this._buildAnthropicContentBlock(base64, mimeType, documentTitle(mediaObj.path)) };
     } catch (e) {
@@ -626,16 +727,22 @@ export class AnthropicRenderer extends BaseRenderer {
    * text/* は Files に上げる利点が無い（小さく、本文として渡せる）ので、埋め込みのまま。
    * 控えは `metadata.relay.anthropic`（利用者自身の鍵の控えと混ぜない）。あれば上げ直さない ——
    * 参照が会話の中で変わらないので、プロンプトキャッシュが外れない。
+   * 画像は、上げる前に寸法を見る（超えていれば上げない）。上げた画像の寸法は控えの `image` に持ち、次からはそれで見る（T-0754）。
    */
   private async _resolveAnthropicViaRelay(
     mediaObj: any,
     env: RenderEnv,
     relay: RelayTransport,
+    scope: RenderScope = NO_SCOPE,
   ): Promise<MediaAttachResult<any>> {
-    if ((mediaObj.mimeType || '').startsWith('text/')) return this._resolveInlineBlock(mediaObj, env);
+    if ((mediaObj.mimeType || '').startsWith('text/')) return this._resolveInlineBlock(mediaObj, env, scope);
 
     const cached = mediaObj.metadata?.relay?.anthropic;
     if (cached && cached.fileId) {
+      if ((mediaObj.mimeType || '').startsWith('image/')) {
+        const oversized = this.oversizedImage(await this._uploadedImageSize(mediaObj, env), scope);
+        if (oversized) return oversized;
+      }
       return {
         ok: true,
         value: this._buildAnthropicFileBlock(cached.fileId, mediaObj.mimeType, documentTitle(mediaObj.path)),
@@ -648,7 +755,10 @@ export class AnthropicRenderer extends BaseRenderer {
     try {
       const blob = await env.vfs.readBlob(env.principal, mediaObj.path);
       const mimeType = mediaObj.mimeType || blob.type || 'application/octet-stream';
-      if (mimeType.startsWith('text/')) return this._resolveInlineBlock(mediaObj, env);
+      if (mimeType.startsWith('text/')) return this._resolveInlineBlock(mediaObj, env, scope);
+      const image = mimeType.startsWith('image/') ? await imageSizeOfBlob(blob) : null;
+      const oversized = this.oversizedImage(image, scope);
+      if (oversized) return oversized;
       const filename = mediaObj.path.split('/').pop() || 'file';
 
       const formData = new FormData();
@@ -670,12 +780,36 @@ export class AnthropicRenderer extends BaseRenderer {
       if (!uploaded?.id) throw new Error('Relay Anthropic upload returned no file id');
 
       if (!mediaObj.metadata) mediaObj.metadata = {};
-      mediaObj.metadata.relay = { ...(mediaObj.metadata.relay || {}), anthropic: { fileId: uploaded.id } };
+      mediaObj.metadata.relay = {
+        ...(mediaObj.metadata.relay || {}),
+        anthropic: { fileId: uploaded.id, ...(image ? { image } : {}) },
+      };
       return { ok: true, value: this._buildAnthropicFileBlock(uploaded.id, mimeType, documentTitle(mediaObj.path)) };
     } catch (e) {
       if (env.signal?.aborted) throw e;
       console.warn('[Renderer] Relay file upload failed; embedding inline instead:', e);
-      return this._resolveInlineBlock(mediaObj, env);
+      return this._resolveInlineBlock(mediaObj, env, scope);
+    }
+  }
+
+  /**
+   * 中継へ上げてある画像の寸法。控え（`metadata.relay.anthropic.image`）に在ればそれ。
+   * 無い（寸法を見るようになる前に上げた）ときは VFS の実体から測って控える。実体が無い・読めない・測れないなら null（止めない）。
+   */
+  private async _uploadedImageSize(mediaObj: any, env: RenderEnv): Promise<ImageSize | null> {
+    const cached = mediaObj.metadata.relay.anthropic;
+    const noted = cached.image;
+    if (noted && typeof noted.width === 'number' && typeof noted.height === 'number') {
+      return { width: noted.width, height: noted.height };
+    }
+    if (!env.vfs.exists(env.principal, mediaObj.path)) return null;
+    try {
+      const size = await imageSizeOfBlob(await env.vfs.readBlob(env.principal, mediaObj.path));
+      if (size) mediaObj.metadata.relay = { ...mediaObj.metadata.relay, anthropic: { ...cached, image: size } };
+      return size;
+    } catch (e) {
+      console.warn('[Renderer] Could not measure an uploaded image:', e);
+      return null;
     }
   }
 

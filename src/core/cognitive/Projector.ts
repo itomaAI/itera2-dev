@@ -62,6 +62,18 @@ export function buildUnsupportedMediaNotice(
 }
 
 /**
+ * 辺が長すぎて送れなかった画像の代わりに、プロンプトへ入れる注記（T-0754）。
+ * いまの寸法と上限を書く —— エージェントは、切り出すか縮めた別のファイルを作って付け直せる。
+ */
+export function buildOversizedImageNotice(
+  path: string,
+  failure: { width: number; height: number; limitPx: number; note?: string },
+): string {
+  const scope = failure.note ? ` for ${failure.note}` : '';
+  return `\n[System: The image '${path}' was NOT sent. It is ${failure.width}x${failure.height} px, and this model accepts at most ${failure.limitPx} px per side${scope}. Crop the part you need or scale it down, save the result as a new file, and attach that file.]\n`;
+}
+
+/**
  * 送れなかった添付を、エージェントにどう伝えるか（Renderer に渡す `mediaFallback`）。
  * 注記は「スクリプトで VFS から読め」と促すので、送れなかったファイルもエージェントは別の道で扱える。
  */
@@ -69,6 +81,7 @@ export function agentMediaNotice(media: MediaRef, failure: MediaFailure): string
   if (failure.reason === 'mime' || failure.reason === 'size') {
     return buildUnsupportedMediaNotice(media.path, media.mimeType, failure);
   }
+  if (failure.reason === 'dimensions') return buildOversizedImageNotice(media.path, failure);
   return buildMediaFailureNotice(media.path, failure.reason);
 }
 
