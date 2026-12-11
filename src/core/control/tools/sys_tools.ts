@@ -213,7 +213,7 @@ ${found.definition}
     name: 'yield',
     description: 'Hand over control.',
     impl: async () => ({
-      log: `Handed over control to system. Executing pending tools...`,
+      log: `Turn ended. Control passed to the system.`,
       ui: `⏳ Yielding to System`,
       trigger_llm: false,
     }),
