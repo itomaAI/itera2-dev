@@ -553,17 +553,18 @@ export class OpenAIRenderer extends BaseRenderer {
 
 export class AnthropicRenderer extends BaseRenderer {
   /** 埋め込みの上限（base64 後）。画像はバイト、文書は MB で公表されている。 */
-  public static readonly INLINE_IMAGE_LIMIT_BYTES = 5_242_880;
+  public static readonly INLINE_IMAGE_LIMIT_BYTES = 10_485_760;
   public static readonly INLINE_DOCUMENT_LIMIT_MB = 32;
 
   /**
    * 画像 1 枚の辺の上限（px）。超える画像が 1 枚でも入っていると、要求ごと断られる（履歴は毎回送り直すので、会話が死ぬ）。
    * 1 つの要求に画像が MANY_IMAGES 枚を超えて入ると、上限は小さい方になる。
-   * 出どころ: https://platform.claude.com/docs/en/build-with-claude/vision （2026-12-10 に見た値。上流の仕様の写しなので、変わったらここを直す）
+   * 出どころ: https://platform.claude.com/docs/en/build-with-claude/vision （2026-12-12 に見た値。上流の仕様の写しなので、変わったらここを直す。
+   * 1 枚の容量は Claude API で 10 MB（base64 後）。20 枚を超える要求の辺は、文書が「どのプラットフォームでも超えない」とする 3,000 px）
    */
   public static readonly IMAGE_EDGE_LIMIT_PX = 8000;
   public static readonly MANY_IMAGES = 20;
-  public static readonly IMAGE_EDGE_LIMIT_MANY_PX = 2000;
+  public static readonly IMAGE_EDGE_LIMIT_MANY_PX = 3000;
 
   public static readonly DEFAULT_CAPABILITIES: LlmCapabilities = {
     // 添付は本文に base64 で載せる。Files API（別端点）はブラウザから叩けないため使わない。
