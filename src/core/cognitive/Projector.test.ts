@@ -238,23 +238,23 @@ describe('埋め込みの上限（base64 の膨張分）', () => {
    * 事前条件: Anthropic 経路。
    * 事後条件: 公表値（送信サイズ）を 3/4 に割り戻した値を返すこと。種別ごとに違うこと。
    *
-   * 公表されている 5MB / 32MB は **base64 にしたあと**の大きさである。
+   * 公表されている 10MB / 32MB は **base64 にしたあと**の大きさである。
    * 割り戻さないと、上限ぎりぎりの実体が送信時に上限を超える。
    */
   it('公表値を実体の大きさへ割り戻し、種別ごとに分けること', () => {
     const projector = new AnthropicRenderer(undefined);
-    expect((projector as any).getMaxMediaSizeMB('image/png')).toBeCloseTo(3.75, 5);
+    expect((projector as any).getMaxMediaSizeMB('image/png')).toBeCloseTo(7.5, 5);
     expect((projector as any).getMaxMediaSizeMB('application/pdf')).toBeCloseTo(24, 5);
   });
 
   /**
-   * 事前条件: 4MB の画像（公表値 5MB は下回る）。
-   * 事後条件: 断ること。base64 にすると 5.33MB になり、上流が 400 を返すため。
+   * 事前条件: 8MB の画像（公表値 10MB は下回る）。
+   * 事後条件: 断ること。base64 にすると 10.67MB になり、上流が 400 を返すため。
    */
-  it('4MB の画像は、送ると 5MB を超えるので断ること', async () => {
+  it('8MB の画像は、送ると 10MB を超えるので断ること', async () => {
     const projector = new AnthropicRenderer(undefined);
-    const parts = await partsOf(projector, userTurn(), fakeVfs({ size: 4 * 1024 * 1024 }));
-    expect(texts(parts)).toContain('exceeds the file size limit (3.75MB)');
+    const parts = await partsOf(projector, userTurn(), fakeVfs({ size: 8 * 1024 * 1024 }));
+    expect(texts(parts)).toContain('exceeds the file size limit (7.5MB)');
   });
 
   /**

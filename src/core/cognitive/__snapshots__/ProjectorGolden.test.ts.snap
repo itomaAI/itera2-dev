@@ -92,15 +92,19 @@ exports[`各社へ送る本文の金型 > anthropic: ひととおりの形を持
           },
           {
             "type": "text",
-            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (7.5MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
             "type": "text",
             "text": "\\n[System: Attached file 'data/mid.pdf' (application/pdf) cannot be processed directly because it exceeds the file size limit (24MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
-            "type": "text",
-            "text": "\\n[System: Attached file 'data/mid.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "B64(bytes of data/mid.png)"
+            }
           },
           {
             "type": "text",
@@ -328,15 +332,18 @@ exports[`各社へ送る本文の金型 > anthropic-relay: ひととおりの形
           },
           {
             "type": "text",
-            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (7.5MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
             "type": "text",
             "text": "\\n[System: Attached file 'data/mid.pdf' (application/pdf) cannot be processed directly because it exceeds the file size limit (24MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
-            "type": "text",
-            "text": "\\n[System: Attached file 'data/mid.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "type": "image",
+            "source": {
+              "type": "file",
+              "file_id": "file_3"
+            }
           },
           {
             "type": "text",
@@ -368,7 +375,7 @@ exports[`各社へ送る本文の金型 > anthropic-relay: ひととおりの形
             "type": "image",
             "source": {
               "type": "file",
-              "file_id": "file_3"
+              "file_id": "file_4"
             }
           },
           {
@@ -402,6 +409,7 @@ exports[`各社へ送る本文の金型 > anthropic-relay: ひととおりの形
   "fetch": [
     "POST https://relay.example/llmProxy/anthropic/v1/files",
     "POST https://relay.example/llmProxy/anthropic/v1/files",
+    "POST https://relay.example/llmProxy/anthropic/v1/files",
     "POST https://relay.example/llmProxy/anthropic/v1/files"
   ],
   "media": {
@@ -423,12 +431,18 @@ exports[`各社へ送る本文の金型 > anthropic-relay: ひととおりの形
     "4:data/a.zip": null,
     "5:data/big.png": null,
     "6:data/mid.pdf": null,
-    "7:data/mid.png": null,
+    "7:data/mid.png": {
+      "relay": {
+        "anthropic": {
+          "fileId": "file_3"
+        }
+      }
+    },
     "8:data/gone.png": null,
     "9:system/temp/media/tool.png": {
       "relay": {
         "anthropic": {
-          "fileId": "file_3"
+          "fileId": "file_4"
         }
       }
     },
@@ -529,15 +543,19 @@ exports[`各社へ送る本文の金型 > anthropic-relay: 上げるのに失敗
           },
           {
             "type": "text",
-            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "text": "\\n[System: Attached file 'data/big.png' (image/png) cannot be processed directly because it exceeds the file size limit (7.5MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
             "type": "text",
             "text": "\\n[System: Attached file 'data/mid.pdf' (application/pdf) cannot be processed directly because it exceeds the file size limit (24MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
           },
           {
-            "type": "text",
-            "text": "\\n[System: Attached file 'data/mid.png' (image/png) cannot be processed directly because it exceeds the file size limit (3.75MB). To analyze its content, please write and execute a script to process it from the VFS.]\\n"
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "B64(bytes of data/mid.png)"
+            }
           },
           {
             "type": "text",
@@ -602,6 +620,7 @@ exports[`各社へ送る本文の金型 > anthropic-relay: 上げるのに失敗
     ]
   },
   "fetch": [
+    "POST https://relay.example/llmProxy/anthropic/v1/files",
     "POST https://relay.example/llmProxy/anthropic/v1/files",
     "POST https://relay.example/llmProxy/anthropic/v1/files",
     "POST https://relay.example/llmProxy/anthropic/v1/files"

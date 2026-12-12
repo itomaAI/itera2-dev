@@ -4,7 +4,7 @@
  *
  * Anthropic は、辺が上限を超える画像が 1 枚でも入っていると、要求ごと断る。履歴は毎回送り直すので、会話が死ぬ。
  * 送る直前に寸法を見て、超える画像は注記に替える（容量の門と同じ型）。約束:
- *   1. 見るのは、実際に送るバイトの寸法。上限は 1 枚 8000 px、要求の画像が 20 枚を超えると 2000 px
+ *   1. 見るのは、実際に送るバイトの寸法。上限は 1 枚 8000 px、要求の画像が 20 枚を超えると 3000 px
  *   2. 寸法が分からないもの・画像でないもの・上限を持たない上流は、止めない
  *   3. 中継の Files 経路: 超える画像は上げない。上げてある画像は、控えの寸法（無ければ VFS の実体）で見る
  */
@@ -98,9 +98,9 @@ describe('Anthropic: 辺が上限を超える画像は、送らずに注記に�
     expect(error.message).toContain('8001x10 px');
   });
 
-  it('要求の画像が 20 枚を超えると、上限は 2000 px。20 枚までは 8000 px のまま', async () => {
+  it('要求の画像が 20 枚を超えると、上限は 3000 px。20 枚までは 8000 px のまま', async () => {
     const files: Record<string, Uint8Array> = {};
-    for (let i = 0; i < 21; i++) files[`s${i}.png`] = pngHead(2001, 2001);
+    for (let i = 0; i < 21; i++) files[`s${i}.png`] = pngHead(3001, 3001);
     const { vfs } = fakeVfs(files);
     const all = Object.keys(files).map((p) => image(p));
 
@@ -111,13 +111,13 @@ describe('Anthropic: 辺が上限を超える画像は、送らずに注記に�
     const notices = partsOf(twentyOne);
     expect(notices.filter(isNotice)).toHaveLength(21);
     expect(notices[0].text).toBe(
-      "\n[System: The image 's0.png' was NOT sent. It is 2001x2001 px, and this model accepts at most 2000 px per side for a request that holds more than 20 images (this conversation holds 21). Crop the part you need or scale it down, save the result as a new file, and attach that file.]\n",
+      "\n[System: The image 's0.png' was NOT sent. It is 3001x3001 px, and this model accepts at most 3000 px per side for a request that holds more than 20 images (this conversation holds 21). Crop the part you need or scale it down, save the result as a new file, and attach that file.]\n",
     );
   });
 
-  it('21 枚でも、2000 px までの画像は送る。枚数は、メッセージをまたいで数える', async () => {
-    const files: Record<string, Uint8Array> = { 'big.png': pngHead(2001, 100) };
-    for (let i = 0; i < 20; i++) files[`s${i}.png`] = pngHead(2000, 2000);
+  it('21 枚でも、3000 px までの画像は送る。枚数は、メッセージをまたいで数える', async () => {
+    const files: Record<string, Uint8Array> = { 'big.png': pngHead(3001, 100) };
+    for (let i = 0; i < 20; i++) files[`s${i}.png`] = pngHead(3000, 3000);
     const { vfs } = fakeVfs(files);
     const small = Object.keys(files)
       .filter((p) => p !== 'big.png')
@@ -201,9 +201,9 @@ describe('Anthropic の中継の Files 経路', () => {
     const files: Record<string, Uint8Array> = {};
     const parts: any[] = [];
     for (let i = 0; i < 21; i++) {
-      files[`s${i}.png`] = pngHead(3000, 3000);
+      files[`s${i}.png`] = pngHead(3001, 3001);
       const part = image(`s${i}.png`);
-      part.media.metadata = { relay: { anthropic: { fileId: `file_${i}`, image: { width: 3000, height: 3000 } } } };
+      part.media.metadata = { relay: { anthropic: { fileId: `file_${i}`, image: { width: 3001, height: 3001 } } } };
       parts.push(part);
     }
     const { vfs, reads } = fakeVfs(files);

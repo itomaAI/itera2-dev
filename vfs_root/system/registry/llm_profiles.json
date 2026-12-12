@@ -36,23 +36,6 @@
           }
         },
         {
-          "id": "gemini-4-argon",
-          "name": "Gemini 4 Argon",
-          "contextTokens": 1048576,
-          "pricing": { "input": 4.00, "cached": 0.20, "output": 20.00 },
-          "capabilities": {
-            "maxMediaSizeMB": 100,
-            "supportedMimes": ["application/pdf", "image/*", "video/*", "audio/*"]
-          },
-          "defaultConfig": {
-            "generationConfig": {
-              "thinkingConfig": {
-                "thinkingLevel": "high"
-              }
-            }
-          }
-        },
-        {
           "id": "gemini-4-neon",
           "name": "Gemini 4 Neon",
           "contextTokens": 1048576,
@@ -201,6 +184,17 @@
         "temperature": null
       },
       "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "contextTokens": 1050000,
+          "pricing": {
+            "tiers": [
+              { "maxTokens": 271999, "input": 8.00, "cached": 0.40, "cacheWrite": 10.00, "output": 40.00 },
+              { "maxTokens": null, "input": 16.00, "cached": 0.80, "cacheWrite": 20.00, "output": 60.00 }
+            ]
+          }
+        },
         {
           "id": "gpt-6.2-astra",
           "name": "GPT-6.2 Astra",
