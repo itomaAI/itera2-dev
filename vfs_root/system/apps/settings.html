@@ -248,6 +248,35 @@
               </div>
             </div>
 
+            <div class="grid grid-cols-2 gap-3 bg-card/50 p-3 rounded-lg border border-border-main/50">
+              <div>
+                <label for="ui-first-chunk-timeout" class="block text-xs font-bold text-text-main"
+                  >First Output Timeout (sec)</label
+                >
+                <input
+                  type="number"
+                  id="ui-first-chunk-timeout"
+                  min="1"
+                  step="1"
+                  placeholder="600"
+                  class="w-full mt-1 bg-card border border-border-main rounded-lg px-2 py-1 text-xs font-mono text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
+                />
+              </div>
+              <div>
+                <label for="ui-stream-idle-timeout" class="block text-xs font-bold text-text-main"
+                  >Stream Idle Timeout (sec)</label
+                >
+                <input
+                  type="number"
+                  id="ui-stream-idle-timeout"
+                  min="1"
+                  step="1"
+                  placeholder="30"
+                  class="w-full mt-1 bg-card border border-border-main rounded-lg px-2 py-1 text-xs font-mono text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
+                />
+              </div>
+            </div>
+
             <!-- Advanced Model Parameters (Accordion) -->
             <details
               id="llm-advanced-details"
@@ -775,6 +804,11 @@
           thinkingTagToggle.addEventListener('change', saveLlmConfig);
         }
 
+        for (const id of Object.values(STREAM_TIMEOUT_INPUTS)) {
+          const el = DOM(id);
+          if (el) el.addEventListener('change', saveLlmConfig);
+        }
+
         updateModelDatalist();
         populateTextareaFromConfig(configs.llm);
       }
@@ -842,9 +876,31 @@
         }
       }
 
+      /**
+       * ストリームの見張りの上限（秒）。llm.json の鍵 → 欄の id。OS 内部のスイッチなので JSON の箱には出さない（T-1418）。
+       * 空欄は null（＝既定の 600 秒・30 秒）。値に上限は置かない。
+       */
+      const STREAM_TIMEOUT_INPUTS = {
+        firstChunkTimeoutSec: 'ui-first-chunk-timeout',
+        streamIdleTimeoutSec: 'ui-stream-idle-timeout',
+      };
+
+      function readTimeoutInput(id) {
+        const el = DOM(id);
+        if (!el) return null;
+        const value = Number(el.value);
+        return el.value.trim() !== '' && Number.isFinite(value) && value > 0 ? value : null;
+      }
+
       function populateTextareaFromConfig(llmConfig) {
         if (!llmConfig) return;
-        const { model, thinkingTag, ...extraParams } = llmConfig;
+        const { model, thinkingTag, firstChunkTimeoutSec, streamIdleTimeoutSec, ...extraParams } = llmConfig;
+
+        const timeouts = { firstChunkTimeoutSec, streamIdleTimeoutSec };
+        for (const [key, id] of Object.entries(STREAM_TIMEOUT_INPUTS)) {
+          const el = DOM(id);
+          if (el) el.value = typeof timeouts[key] === 'number' && timeouts[key] > 0 ? String(timeouts[key]) : '';
+        }
         const textarea = DOM('ui-llm-json-textarea');
         const badge = DOM('llm-json-badge');
 
@@ -985,6 +1041,10 @@
         // 設定の更新はディープマージなので、鍵は「書かないこと」では消せない。常に明示的に書く。
         const thinkingTagEl = DOM('ui-thinking-tag');
         newLlmConfig.thinkingTag = thinkingTagEl ? thinkingTagEl.checked : false;
+        // 同じ理由で、空欄も null として書く（null ＝ 既定の上限）
+        for (const [key, id] of Object.entries(STREAM_TIMEOUT_INPUTS)) {
+          newLlmConfig[key] = readTimeoutInput(id);
+        }
 
         configs.llm = newLlmConfig;
 
