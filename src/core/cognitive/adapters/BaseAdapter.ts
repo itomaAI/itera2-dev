@@ -24,9 +24,34 @@ export const STREAM_IDLE_TIMEOUT_MS = 30000;
  * 「最初の 1 バイト」を基準にすると、バイトは来ているのに本文が無い時間を 30 秒で切ってしまうので、
  * **基準はバイトではなく本文**にする。ミャク楽側で先に直したもの（2026-08-27 / T-0276）を揃えた（T-0492）。
  *
- * 中継（`llmProxy`）を挟む経路でも、関数側の上限は 1200 秒なのでこの値が先に効く。
+ * 中継（`llmProxy`）を挟む経路でも、関数側の上限は 1800 秒なのでこの値が先に効く。
  */
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = 600000;
+
+/**
+ * 上の 2 つの上限は既定値で、`llm.json` の次の鍵（秒）で変えられる（T-1418・2026-12-13 山内さん）。
+ * どちらも OS 内部のスイッチであって API の引数ではない（`thinkingTag` と同じ扱い。OpenAIAdapter の予約の鍵に入れる）。
+ * 長く考えるモデルのために利用者が伸ばせるようにするもので、値に上限は置かない（山内さん）。
+ */
+export const FIRST_CHUNK_TIMEOUT_KEY = 'firstChunkTimeoutSec';
+export const STREAM_IDLE_TIMEOUT_KEY = 'streamIdleTimeoutSec';
+
+/** setTimeout が受ける最大の遅延。これを超える値は即時に鳴るので、ここで止める（利用者の値の上限ではなく、時計の限り） */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * 設定から 2 つの上限（ミリ秒）を解く。正の有限の数（秒）だけを使い、それ以外（無い・null・文字・0 以下）は既定値。
+ */
+export function resolveStreamTimeouts(config: LlmConfig | null | undefined): { firstMs: number; idleMs: number } {
+  const pick = (value: unknown, fallbackMs: number): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? Math.min(Math.max(1, Math.round(value * 1000)), MAX_TIMER_MS)
+      : fallbackMs;
+  return {
+    firstMs: pick(config?.[FIRST_CHUNK_TIMEOUT_KEY], STREAM_FIRST_CHUNK_TIMEOUT_MS),
+    idleMs: pick(config?.[STREAM_IDLE_TIMEOUT_KEY], STREAM_IDLE_TIMEOUT_MS),
+  };
+}
 
 export interface LlmConfig {
   temperature?: number;
@@ -359,6 +384,8 @@ export abstract class BaseLLMAdapter {
     let idleTimeout: ReturnType<typeof setTimeout>;
     let timedOut: 'first' | 'idle' | null = null;
     this.contentStarted = false;
+    // 上限は生成ごとに設定から解く（llm.json を変えると、差し直されたアダプタの config に入っている）
+    const { firstMs, idleMs } = resolveStreamTimeouts(this.config);
 
     // 中断されたら網を切る。ただし cancel の結果（read が何で返るか）には頼らない —— 中断を伝えるのは下の確かめ（T-0918）
     const onAbort = () => {
@@ -369,7 +396,7 @@ export abstract class BaseLLMAdapter {
     const resetIdleTimeout = () => {
       clearTimeout(idleTimeout);
       const phase: 'first' | 'idle' = this.contentStarted ? 'idle' : 'first';
-      const limitMs = phase === 'first' ? STREAM_FIRST_CHUNK_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS;
+      const limitMs = phase === 'first' ? firstMs : idleMs;
       idleTimeout = setTimeout(() => {
         timedOut = phase;
         reader.cancel(new Error('Stream Idle Timeout')).catch(() => {});
@@ -389,11 +416,15 @@ export abstract class BaseLLMAdapter {
 
         if (timedOut === 'first') {
           throw new Error(
-            `Stream Idle Timeout: No response from API for ${STREAM_FIRST_CHUNK_TIMEOUT_MS / 1000} seconds (before the first chunk).`,
+            `Stream Idle Timeout: No response from API for ${firstMs / 1000} seconds (before the first chunk). ` +
+              `To wait longer, raise "${FIRST_CHUNK_TIMEOUT_KEY}" (seconds) in the LLM settings.`,
           );
         }
         if (timedOut === 'idle') {
-          throw new Error(`Stream Idle Timeout: No response from API for ${STREAM_IDLE_TIMEOUT_MS / 1000} seconds.`);
+          throw new Error(
+            `Stream Idle Timeout: No response from API for ${idleMs / 1000} seconds. ` +
+              `To wait longer, raise "${STREAM_IDLE_TIMEOUT_KEY}" (seconds) in the LLM settings.`,
+          );
         }
 
         resetIdleTimeout();

@@ -76,8 +76,17 @@ export class OpenAIAdapter extends BaseLLMAdapter {
       user: null,
     };
 
-    // thinkingTag は OS 内部のスイッチ（システムプロンプトの組み立て用）であり、API パラメータではない
-    const RESERVED_INTERNAL_KEYS = ['model', 'generationConfig', 'providerOptions', 'network', 'thinkingTag'];
+    // thinkingTag は OS 内部のスイッチ（システムプロンプトの組み立て用）であり、API パラメータではない。
+    // firstChunkTimeoutSec・streamIdleTimeoutSec も OS 内部のスイッチ（ストリームの見張りの上限。BaseAdapter・T-1418）
+    const RESERVED_INTERNAL_KEYS = [
+      'model',
+      'generationConfig',
+      'providerOptions',
+      'network',
+      'thinkingTag',
+      'firstChunkTimeoutSec',
+      'streamIdleTimeoutSec',
+    ];
 
     const payload: any = {
       model: this.modelName,
