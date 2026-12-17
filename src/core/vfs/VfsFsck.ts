@@ -138,7 +138,7 @@ export class VfsFsck {
     }
 
     // A. インデックスはあるが実体がない場合（Missing Content）
-    // 記録を実物に合わせる: 中身が手元に無いノードは stub（T-1432。起動時の突き合わせと同じ関数）。
+    // 記録を実物に合わせる: 中身が手元に無いノードは stub（T-1432）。
     // 読むときにプロバイダから取り直す。空のファイルは作らない —— hash は前のまま中身だけ空の、
     // 「向こう側と同じ」と記録されたファイルが出来てしまう。
     const { stubs } = await reconcileMissingContents(this.nodeStore, this.contentStore, contentKeySet);
