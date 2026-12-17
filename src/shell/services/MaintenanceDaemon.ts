@@ -36,9 +36,11 @@ export class MaintenanceDaemon {
 
   private async _startInitialDaemons(): Promise<void> {
     try {
-      // 🔴 services.json を直接読まない。登録簿は層（配信 → 利用者）になっていて、
-      // 重ねた値を持つのは AppRegistry だけ。ここが直読みだと、利用者が `autoStart: false` を
+      // 🔴 services.json を直接読まない。登録簿を併せた値を持つのは AppRegistry だけ（読み手はここに一本化する）。
+      // Itera: 登録簿は層（配信 → 利用者）になっていて、ここが直読みだと、利用者が `autoStart: false` を
       // 自分の層に置いても配信のデーモンが起動し続ける（T-0447 で見つけた穴）。
+      // ミャク楽: 利用者の登録簿（paths.json の user.appRegistry）のデーモンもここで起動する。特権は付かない
+      // （特権は登録簿ではなく、配信物の特権の表が決める）。
       const services = this.appRegistry.getAllServices();
       for (const svc of services) {
         // 新スキーマ: id が指定されており、autoStart が true のものだけを起動

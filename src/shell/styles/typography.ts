@@ -1,6 +1,6 @@
 /**
  * src/shell/styles/typography.ts
- * Itera OS v2: 文字の役割語彙（Typography Roles）
+ * 文字の役割語彙（Typography Roles）
  *
  * ─────────────────────────────────────────────────────────────
  * なぜこのファイルがあるか
@@ -21,7 +21,7 @@
  *   LABEL_SECTION … 1面に数回      → 中間（sans bold + tracking-wider）
  *   LABEL_STREAM  … N回・スクロール → 素にする（字間指定なし）
  *
- * チャットパネルのターン見出し（USER / MODEL / SYSTEM / ITERA: REPORT）が
+ * チャットパネルのターン見出し（USER / MODEL / SYSTEM / ITERA: REPORT／AGENT: REPORT（製品による））が
  * 読みやすいのは、この原理に従って地味だからである。ここを他所に合わせて
  * 飾ってはならない。
  *
@@ -46,7 +46,7 @@ export const LABEL_KICKER = 'font-mono text-[0.625rem] uppercase tracking-widest
 
 /**
  * 領域や入力欄に付ける見出し。静止していて、1面に数回まで。
- * 例: "Storage" / "Itera Agent" / API キーの各ラベル
+ * 例: "Storage" / API キーの各ラベル
  */
 export const LABEL_SECTION = 'font-bold text-[0.625rem] uppercase tracking-wider';
 
@@ -65,10 +65,7 @@ export const LABEL_STREAM = 'font-bold text-[0.625rem] uppercase';
  * 揃えると見た目が変わるため、今回は意図的に触っていない。
  *
  *   - index.html の一部（12px の sans bold 大文字・字間 wider）
- *   - SyncModal.ts / DialogService.ts（同上、および 14px 版）
- *
- * px 固定のサイズ指定は 2026-08-17 にホストシェルから一掃した（44件 → 0件）。
- * 新しく px 固定を持ち込まないこと。外観設定のフォントサイズが効かなくなる。
+ *   - SyncModal.ts（Itera だけ）/ DialogService.ts（同上、および 14px 版）
  *
  * ─────────────────────────────────────────────────────────────
  * 単位の使い分け（2026-08-17）
@@ -86,8 +83,23 @@ export const LABEL_STREAM = 'font-bold text-[0.625rem] uppercase';
  *     → rem。全体スケール（root font-size）に追従させる。
  *
  * 例外として、枠の中にあっても「Loading image...」「(File not found)」のような
- * システムの注記は rem のままでよい。あれは利用者やIteraの言葉ではなく、
+ * システムの注記は rem のままでよい。あれは利用者やエージェントの言葉ではなく、
  * 機構側の語彙が会話の中に差し込まれているものだからである。
+ *
+ * ─────────────────────────────────────────────────────────────
+ * px 固定を持ち込まないこと
+ * ─────────────────────────────────────────────────────────────
+ * 外観設定のフォントサイズは root の font-size を変えて効かせるため、
+ * px 固定で書くとその設定に追従しなくなる。
+ * px 固定のサイズ指定は 2026-08-17 にホストシェルから rem へ移した
+ * （数えは製品ごと: Itera は 44 件 → 0 件・ミャク楽は 35 箇所）。
+ *
+ * また **theme.extend.fontSize にカスタムトークンを足さないこと。**
+ * 生成された CSS にそのクラスが入らない状況が起きると、
+ * エラーも警告も出ないまま該当箇所が一斉に root の寸法を継承して膨れる。
+ * 任意値（寸法を角括弧で書くクラス。上の LABEL_* と同じ書き方）なら、
+ * クラス名の文字列から直接 CSS が作られるので、その失敗が原理的に起こらない。
+ * （実際に起きた経緯: Itera の tailwind.config.js の注記）
  *
  * 【注意】この注記に Tailwind のクラス名をそのまま書かないこと。
  * content 走査の対象になり未使用の CSS が生成されるうえ、
