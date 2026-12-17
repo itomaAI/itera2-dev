@@ -114,15 +114,16 @@ export function renderMarkdownLite(escapedText: string): string {
   };
 
   /**
-   * entries[i] から、深さ indent の並びをひとつのリストとして組み立てる。
+   * entries[start] から、深さ indent の並びをひとつのリストとして組み立てる。
    * より深い行が現れたら再帰し、直前の項目の中へ入れる。
    * 戻り値は [HTML, 次に見る位置]。
    *
    * 入れ子を親の <li> の中に入れるのが要点。別の <ol> として切り出すと
    * 番号が 1 に戻ってしまう（実際にそう見えていた）。
+   *
+   * 自己参照するため const のアロー関数ではなく関数宣言にしている
+   * （再帰する const は型推論で any になることがあり、型検査を通せない環境で詰まる）。
    */
-  // 自己参照するため const のアロー関数ではなく関数宣言にしている
-  // （再帰する const は型推論で any になることがあり、型検査を通せない環境で詰まる）。
   function buildList(entries: ListEntry[], start: number, indent: number): [string, number] {
     const ordered = entries[start].ordered;
     const items: { text: string; sub: string }[] = [];
