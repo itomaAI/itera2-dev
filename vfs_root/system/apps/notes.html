@@ -489,6 +489,9 @@
 
       async function openNote(path) {
         const seq = ++openSeq;
+        // いまの文書に、まだ保存していない編集が在れば、離れる前に保存を出す（T-1430）。以前は、自動保存の待ち（1 秒）の間に
+        // 別の文書を開くと、その編集は保存されなかった。saveContent は書く先と本文をその場で控えるので、currentPath を変える前に呼ぶ
+        const leaving = savePolicy({ currentPath, editorPath, dirty }).save ? saveContent() : null;
         currentPath = path;
         // 読み終えるまでは、この文書に対する保存を成立させない（T-0199）
         editorPath = null;
@@ -512,6 +515,8 @@
 
         try {
           // V2 API
+          // 同じ文書を開き直すときに、書き終えた中身を読むため、出した保存が済んでから読む
+          if (leaving) await leaving;
           const content = await MetaOS.fs.read(path);
           // 待っている間に、より新しい「開く」が始まっていたら、その結果に任せる（この読みは画面に当てない。T-1430）
           if (seq !== openSeq) return;
