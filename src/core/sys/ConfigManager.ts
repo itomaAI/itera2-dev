@@ -5,6 +5,7 @@
 
 import type { VfsService } from '../vfs/VfsService';
 import type { VfsEventBus } from '../vfs/VfsEventBus';
+import { isMountChangeOver } from '../vfs/ProviderManager';
 import { SYSTEM_PRINCIPAL } from '../vfs/types';
 import { CONFIG_LAYERS } from '../../config/config_layers';
 import { DEFAULT_LOCALE } from '../../config/config_layers';
@@ -158,17 +159,24 @@ export class ConfigManager {
 
     // VFSの変更を監視し、設定ファイルが更新されたら再ロードする
     eventBus.subscribe(async (events) => {
-      const loadPromises: Promise<{ category: string; changed: boolean }>[] = [];
+      const filenames = new Set<string>();
       for (const event of events) {
         if (this.configDirs.some((dir) => event.path.startsWith(`${dir}/`)) && event.path.endsWith('.json')) {
           // apps.json と services.json は別のマネージャが扱うので無視
           const filename = event.path.split('/').pop();
           if (filename === 'apps.json' || filename === 'services.json') continue;
 
-          loadPromises.push(this._loadCategory(filename!));
+          filenames.add(filename!);
         }
       }
-      if (loadPromises.length === 0) return;
+      // マウント表が変わった（プロバイダが名乗った・外れた）: その下に在る層は、読めるかどうかが変わる。
+      // 起動のときは、同期のプロバイダが名乗る前に層を読むので、中身が手元に無い層はそこで飛ばされている（T-1432）。
+      // 何も覚えずに、知っている分類を読み直す（値が変わらなければ、下の番人が知らせない）
+      if (events.some((event) => isMountChangeOver(event, this.configDirs))) {
+        for (const category of [...Object.keys(DEFAULT_CONFIG), ...this.loaded]) filenames.add(`${category}.json`);
+      }
+      if (filenames.size === 0) return;
+      const loadPromises = Array.from(filenames, (filename) => this._loadCategory(filename));
 
       // 「ファイルが書かれた」ではなく「値が変わった」ときだけ知らせる（T-0304）。
       // 旧値と新値を同時に持つのはここだけなので、この判定はここにしか置けない。

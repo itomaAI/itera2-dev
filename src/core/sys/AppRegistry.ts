@@ -5,6 +5,7 @@
 
 import type { VfsService } from '../vfs/VfsService';
 import type { VfsEventBus } from '../vfs/VfsEventBus';
+import { isMountChangeOver } from '../vfs/ProviderManager';
 import { SYSTEM_PRINCIPAL } from '../vfs/types';
 import { REGISTRY_LAYERS } from '../../config/config_layers';
 import { overlayEntry, diffEntry, isEmptyDiff } from './registryMerge';
@@ -66,7 +67,8 @@ export class AppRegistry {
     }
 
     eventBus.subscribe((events) => {
-      const isUpdated = events.some((e) => watched.has(e.path));
+      // 層のファイルが変わった／マウント表が変わって、その下の層を読めるかどうかが変わった（T-1432。ConfigManager と同じ）
+      const isUpdated = events.some((e) => watched.has(e.path) || isMountChangeOver(e, this.registryDirs));
       if (isUpdated) {
         this._load().then(() => this._notifyIfChanged());
       }
