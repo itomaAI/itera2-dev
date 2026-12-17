@@ -493,3 +493,205 @@ describe('起動時の突き合わせ: 鍵の無いノードをまとめて stub
     expect(await t.vfs.readFile(S, 'b.txt')).toBe('A');
   });
 });
+
+describe('パスを変える操作: 鍵の無いファイルも、動かす前に取り直す（起動のたびには突き合わせない）', () => {
+  it('改名: 記録が「在る」のままでも、旧パスで取り直してから動かす', async () => {
+    const t = setup({ remote: { 'a.txt': 'A' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    t.loseContent('a.txt');
+
+    await t.vfs.rename(S, 'a.txt', 'b.txt', {});
+    expect(t.fetched).toEqual(['a.txt']);
+    expect(await t.vfs.readFile(S, 'b.txt')).toBe('A');
+    // 新しいパスでは取り寄せていない（向こう側には、まだ無い）
+    expect(t.fetched).toEqual(['a.txt']);
+  });
+
+  it('フォルダの移動: 鍵の無い子だけを取り直す。在る子は取り寄せない', async () => {
+    const remote = { 'd/1.txt': 'one', 'd/2.txt': 'two', 'd/sub/3.txt': 'three' };
+    const t = setup({ remote });
+    for (const [p, c] of Object.entries(remote)) await t.vfs.writeFile(S, p, c, {});
+    t.loseContent('d/2.txt');
+    t.loseContent('d/sub/3.txt');
+
+    await t.vfs.rename(S, 'd', 'e', {});
+    expect([...t.fetched].sort()).toEqual(['d/2.txt', 'd/sub/3.txt']);
+    for (const [p, c] of Object.entries(remote)) {
+      expect(await t.vfs.readFile(S, p.replace(/^d\//, 'e/')), p).toBe(c);
+    }
+    expect(t.fetched.length).toBe(2);
+  });
+
+  it('ゴミ箱: 取り直してから入れる（ゴミ箱の中のファイルが読める）', async () => {
+    const t = setup({ remote: { 'a.txt': 'A' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    t.loseContent('a.txt');
+
+    await t.vfs.deleteFile(S, 'a.txt', {});
+    expect(t.fetched).toEqual(['a.txt']);
+    const trashed = t.nodeStore.getChildren(t.nodeAt('trash').id);
+    expect(trashed.length).toBe(1);
+    expect(await t.vfs.readFile(S, `trash/${trashed[0].name}`)).toBe('A');
+    expect(t.fetched).toEqual(['a.txt']);
+  });
+
+  it('取り直せなければ動かさない（ESTUB）。ノードは元のパスに stub として残る', async () => {
+    const t = setup({ mount: null });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    t.loseContent('a.txt');
+
+    const e = await errorOf(t.vfs.rename(S, 'a.txt', 'b.txt', {}));
+    expect(isVfsError(e) && e.code).toBe('ESTUB');
+    expect(t.vfs.exists(S, 'b.txt')).toBe(false);
+    expect(t.nodeAt('a.txt').meta.syncState).toBe('stub');
+  });
+
+  it('中身の在るファイルは、取り寄せない', async () => {
+    const t = setup({ remote: { 'a.txt': 'R' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+
+    await t.vfs.rename(S, 'a.txt', 'b.txt', {});
+    expect(t.fetched).toEqual([]);
+    expect(await t.vfs.readFile(S, 'b.txt')).toBe('A');
+  });
+});
+
+describe('1 件見つけたら、残りも見る（鍵の一覧を取るのは、欠けが見つかったときだけ）', () => {
+  const until = async (cond: () => boolean, ms = 2000) => {
+    const t0 = Date.now();
+    while (!cond()) {
+      if (Date.now() - t0 > ms) throw new Error('timed out');
+      await sleep(5);
+    }
+  };
+  /** 残りの突き合わせが流れていない */
+  const idle = (t: ReturnType<typeof setup>) => !(t.vfs as any)._missingSweep;
+  /** 鍵の一覧を取った回数を数える。gate を渡すと、それが済むまで一覧を返さない */
+  const countLists = (t: ReturnType<typeof setup>, gate?: Promise<void>) => {
+    let n = 0;
+    const orig = t.contentStore.getAllKeys.bind(t.contentStore);
+    (t.contentStore as any).getAllKeys = async () => {
+      n++;
+      if (gate) await gate;
+      return orig();
+    };
+    return () => n;
+  };
+
+  it('読みが 1 件を stub に直すと、ほかの鍵の無いノードも背後で stub になる。在るものには触れない・取り寄せない', async () => {
+    const t = setup({ remote: { 'a.txt': 'A', 'd/b.txt': 'B', 'd/c.txt': 'C' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    await t.vfs.writeFile(S, 'd/b.txt', 'B', {});
+    await t.vfs.writeFile(S, 'd/c.txt', 'C', {});
+    await t.vfs.writeFile(S, 'd/keep.txt', 'K', {});
+    const before = { b: t.nodeAt('d/b.txt'), c: t.nodeAt('d/c.txt'), keep: JSON.stringify(t.nodeAt('d/keep.txt')) };
+    t.loseContent('a.txt');
+    t.loseContent('d/b.txt');
+    t.loseContent('d/c.txt');
+
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    await until(() => t.nodeAt('d/b.txt').meta.syncState === 'stub' && t.nodeAt('d/c.txt').meta.syncState === 'stub');
+    await until(() => idle(t));
+
+    expect(t.nodeAt('d/b.txt').contentRef).toBeUndefined();
+    expect(t.nodeAt('d/b.txt').meta).toEqual({ ...before.b.meta, syncState: 'stub' });
+    expect(t.nodeAt('d/c.txt').meta).toEqual({ ...before.c.meta, syncState: 'stub' });
+    expect(JSON.stringify(t.nodeAt('d/keep.txt'))).toBe(before.keep);
+    expect(t.fetched).toEqual(['a.txt']);
+    // 直した後は、ふつうの stub（読めば取り直す）
+    expect(await t.vfs.readFile(S, 'd/b.txt')).toBe('B');
+  });
+
+  it('欠けが無ければ、鍵の一覧は取らない（読み・書き・改名・複写・ゴミ箱）', async () => {
+    const t = setup();
+    const lists = countLists(t);
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    await t.vfs.rename(S, 'a.txt', 'b.txt', {});
+    await t.vfs.copyFile(S, 'b.txt', 'c.txt', {});
+    expect(await t.vfs.readFile(S, 'c.txt')).toBe('A');
+    await t.vfs.deleteFile(S, 'b.txt', {});
+    await sleep(20);
+    expect(lists()).toBe(0);
+  });
+
+  it('流れている間に見つかった 2 件目では、もう 1 本は流さない。終わった後の新しい欠けでは、また流す', async () => {
+    const t = setup({ remote: { 'a.txt': 'A', 'b.txt': 'B', 'c.txt': 'C' } });
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const lists = countLists(t, gate);
+    for (const p of ['a.txt', 'b.txt', 'c.txt']) await t.vfs.writeFile(S, p, p[0].toUpperCase(), {});
+    t.loseContent('a.txt');
+    t.loseContent('b.txt');
+
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    expect(await t.vfs.readFile(S, 'b.txt')).toBe('B');
+    expect(lists()).toBe(1);
+    open();
+    await until(() => idle(t));
+    expect(lists()).toBe(1);
+
+    t.loseContent('c.txt');
+    expect(await t.vfs.readFile(S, 'c.txt')).toBe('C');
+    await until(() => idle(t));
+    expect(lists()).toBe(2);
+  });
+
+  it('一覧に無いだけでは決めない: その鍵を見て、在れば直さない', async () => {
+    const t = setup({ remote: { 'a.txt': 'A' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    await t.vfs.writeFile(S, 'keep.txt', 'K', {});
+    const before = JSON.stringify(t.nodeAt('keep.txt'));
+    // 一覧だけが欠けている（鍵そのものは在る）
+    (t.contentStore as any).getAllKeys = async () => [];
+    t.loseContent('a.txt');
+
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    await sleep(20);
+    await until(() => idle(t));
+    expect(JSON.stringify(t.nodeAt('keep.txt'))).toBe(before);
+  });
+
+  it('一覧が取れなくても、読みは通る。残りは、読まれたときに直る', async () => {
+    const t = setup({ remote: { 'a.txt': 'A', 'b.txt': 'B' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    await t.vfs.writeFile(S, 'b.txt', 'B', {});
+    t.loseContent('a.txt');
+    t.loseContent('b.txt');
+    (t.contentStore as any).getAllKeys = async () => {
+      throw new Error('OPFS List Keys Error: boom');
+    };
+
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    await sleep(20);
+    await until(() => idle(t));
+    expect(t.nodeAt('b.txt').contentRef).toBeDefined();
+    expect(await t.vfs.readFile(S, 'b.txt')).toBe('B');
+  });
+
+  it('流れている間に書き直されたファイルは、stub にしない（1 件ずつ、錠の中で確かめ直す）', async () => {
+    const t = setup({ remote: { 'a.txt': 'A', 'b.txt': 'B', 'c.txt': 'C' } });
+    for (const p of ['a.txt', 'b.txt', 'c.txt']) await t.vfs.writeFile(S, p, p[0].toUpperCase(), {});
+    t.loseContent('a.txt');
+    const bKey = t.loseContent('b.txt');
+    t.loseContent('c.txt');
+    const exists = t.contentStore.exists.bind(t.contentStore);
+    let rewrote = false;
+    (t.contentStore as any).exists = async (ref: any) => {
+      // 残りの突き合わせが b を見ている間に、c が書き直される
+      if (ref.key === bKey && !rewrote) {
+        rewrote = true;
+        await t.vfs.writeFile(S, 'c.txt', 'NEW', { overwrite: true });
+      }
+      return exists(ref);
+    };
+
+    expect(await t.vfs.readFile(S, 'a.txt')).toBe('A');
+    await until(() => t.nodeAt('b.txt').meta.syncState === 'stub');
+    await until(() => idle(t));
+    expect(rewrote).toBe(true);
+    expect(t.nodeAt('c.txt').meta.syncState).not.toBe('stub');
+    expect(await t.vfs.readFile(S, 'c.txt')).toBe('NEW');
+    expect(t.fetched).toEqual(['a.txt']);
+  });
+});
