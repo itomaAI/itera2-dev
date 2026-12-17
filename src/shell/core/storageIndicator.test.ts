@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
+import { i18n } from '../../i18n/i18n';
 import {
   NodeLineNotifier,
   compactCount,
@@ -11,6 +12,11 @@ import {
   storageView,
   worseLevel,
 } from './storageIndicator';
+
+// 全体の辞書の初期値は配布物ごとに違う（ミャク楽は ja）。ここでは英語に揃えて見る
+beforeEach(() => {
+  i18n.set('en', {});
+});
 
 /**
  * src/shell/core/storageIndicator.test.ts

@@ -30,13 +30,15 @@ describe('待機の表示の置き場', () => {
     expect(box.contains(typing)).toBe(true);
     expect(typing.parentElement).not.toBe(el('chat-composer'));
     // #chat-composer の直下で、出たり消えたりするのは添付のプレビューだけ
-    const direct = [...el('chat-composer').children].filter((c) => c.classList.contains('hidden')).map((c) => c.id);
+    const direct = Array.from(el('chat-composer').children)
+      .filter((c) => c.classList.contains('hidden'))
+      .map((c) => c.id);
     expect(direct).toEqual(['file-preview-area']);
   });
 
   it('送信・停止と同じ組に、表示・停止・送信 の順で並ぶ', () => {
     const group = el('btn-send').parentElement as HTMLElement;
-    expect([...group.children].map((c) => c.id)).toEqual(['ai-typing', 'btn-stop', 'btn-send']);
+    expect(Array.from(group.children).map((c) => c.id)).toEqual(['ai-typing', 'btn-stop', 'btn-send']);
   });
 
   it('折り返さない・下の余白を持たない（帯の高さを変えない）', () => {
