@@ -58,12 +58,13 @@ describe('ProcessManager — 何のアプリか・仕えるエンジン・個体
     expect(resumed).toEqual(['notes']);
   });
 
-  it('登録簿に無いパスは、付けた名前がアプリ。名前も無ければパスから', () => {
+  it('登録簿に無いパスは、付けた名前がアプリ。名前も無ければパスから（パスのハッシュを添える）', () => {
     const { pm, rows } = mk();
     void pm.spawn(USER_MOVER, { path: 'data/x/tool.html', pid: 'my_tool', type: 'daemon' });
     void pm.spawn(USER_MOVER, { path: 'data/x/tool.html', show: false });
+    // 野良アプリの id にパスのハッシュを添える（T-0268。日本語のパスが同じ id に潰れないように）
     expect(rows()).toEqual([
-      'app_data_x_tool_html app=app_data_x_tool_html engine=root type=app',
+      'app_data_x_tool_html_23a6c056 app=app_data_x_tool_html_23a6c056 engine=root type=app',
       'my_tool app=my_tool engine=root type=daemon',
     ]);
   });
