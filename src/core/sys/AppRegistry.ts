@@ -138,6 +138,10 @@ export class AppRegistry {
    *
    * 層が 1 つの配布物では下の層が無いので項目を丸ごと書く＝これまで設定アプリがしていたことと同じ。
    * 書き先の層が壊れていれば空の配列から作り直す（壊れた登録簿のせいで設定できないままにしない）。
+   *
+   * 書き先の層が在るのに読めなかったら、何も書かずに失敗を返す（T-1432）。「読めない」は「無い」でも「壊れている」でもない:
+   * 層は同期の下に在りうるので、中身が手元に無く、取り寄せられなかった（担当のプロバイダがまだ居ない など）だけのことが在る。
+   * それを空から作り直すと、そこに在った利用者の項目を、更新した 1 項目だけの物で置き換え、同期の下ならそれが広がる。
    */
   async updateEntry(kind: 'apps', id: string, updates: Record<string, unknown>): Promise<AppManifest | undefined>;
   async updateEntry(
@@ -167,14 +171,27 @@ export class AppRegistry {
     }
 
     let current: any[] = [];
-    try {
-      if (this.vfs.exists(SYSTEM_PRINCIPAL, path)) {
-        const parsed = JSON.parse(await this.vfs.readFile(SYSTEM_PRINCIPAL, path));
+    if (this.vfs.exists(SYSTEM_PRINCIPAL, path)) {
+      let content: string;
+      try {
+        content = await this.vfs.readFile(SYSTEM_PRINCIPAL, path);
+      } catch (e) {
+        // 読めなかった（「無い」ではない）: 書かない。もとの失敗の理由と符号（ESTUB など）は落とさない
+        const cause = e instanceof Error ? e.message : String(e);
+        const err = new Error(
+          `Registry ${JSON.stringify(kind)} was not updated: ${path} could not be read, so nothing was written. ${cause}`,
+        );
+        const code = (e as { code?: unknown } | null)?.code;
+        if (typeof code === 'string') (err as Error & { code?: string }).code = code;
+        throw err;
+      }
+      try {
+        const parsed = JSON.parse(content);
         if (Array.isArray(parsed)) current = parsed.filter((e) => e && e.id);
         else console.warn(`[AppRegistry] ${path} is not an array. Rewriting it from scratch.`);
+      } catch (e) {
+        console.warn(`[AppRegistry] ${path} is not valid JSON. Rewriting it from scratch.`, e);
       }
-    } catch (e) {
-      console.warn(`[AppRegistry] Failed to read ${path}. Rewriting it from scratch.`, e);
     }
 
     const index = current.findIndex((e) => e.id === id);
