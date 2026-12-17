@@ -68,6 +68,26 @@ describe('ProcessManager — 何のアプリか・仕えるエンジン・個体
     ]);
   });
 
+  it('登録簿に無く名前も無いアプリは、英数以外だけが違うパスでも別のアプリになる（id にパスのハッシュを添える・T-0268）', () => {
+    const { pm } = mk();
+    void pm.spawn(USER_MOVER, { path: 'data/apps/電卓.html', show: false });
+    void pm.spawn(USER_MOVER, { path: 'data/apps/時計.html', show: false });
+    // 英数以外を _ にするだけだと、字数の同じ日本語の名前は同じ id になり、後から起こした方が先の個体を止めて入れ替わる
+    expect(pm.processes.size).toBe(2);
+    const apps = Array.from(pm.processes.values()).map((p) => p.app);
+    expect(new Set(apps).size).toBe(2);
+    // id は「app_ ＋ 英数以外を _ に（続きは 1 つに・末尾 40 字）＋ _ ＋ パスのハッシュ 8 桁」
+    for (const a of apps) expect(a).toMatch(/^app_data_apps_html_[0-9a-f]{8}$/);
+  });
+
+  it('同じパスの野良アプリを名前なしでもう一度起こすと、同じ個体を再開する（id はパスだけから決まる）', () => {
+    const { pm, resumed } = mk();
+    void pm.spawn(USER_MOVER, { path: 'data/apps/電卓.html', show: false });
+    void pm.spawn(USER_MOVER, { path: 'data/apps/電卓.html', show: false });
+    expect(pm.processes.size).toBe(1);
+    expect(resumed.length).toBe(1);
+  });
+
   it('別のエンジンに仕える個体は枝番の pid を持ち、それぞれのエンジンから見た「このアプリ」になる', () => {
     const { pm, rows, resumed } = mk();
     void pm.spawn(USER_MOVER, { path: NOTES, show: false });
