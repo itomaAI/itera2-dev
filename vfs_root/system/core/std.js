@@ -37,6 +37,48 @@
   const FS = {
     readJson: Utils.safeReadJson,
     writeJson: Utils.safeWriteJson,
+    /**
+     * JSON のファイルを「読んで → 直して → 書く」（MetaOS.fs.update の JSON 版。T-1435）。
+     * updater(value, version) は新しい値を返す。null / undefined を返したら書かない。
+     *   - ファイルが無い（ENOENT）ときだけ defaultValue から始め、「まだ無いこと」を条件に作る。
+     *   - 読めなかった（中身がこの端末に無く取り寄せられない・JSON として壊れている、など）ときは投げる。何も書かない。
+     *     readJson で読んで writeJson で書き戻すと、読めなかったファイルは「既定値 ＋ 今回の変更」だけになる。
+     *   - 読んでから書くまでに誰かが書いていたら（ESTALE）読み直して updater をやり直す（上限 options.maxAttempts、既定 8）。
+     * 戻り値: { value, version, written }。updater の中で投げた例外はそのまま呼んだ側へ（何も書かない）。
+     */
+    async updateJson(path, updater, defaultValue = null, options = {}) {
+      const fs = global.MetaOS.fs;
+      const maxAttempts = Math.max(1, options.maxAttempts || 8);
+      for (let attempts = 1; ; attempts++) {
+        let raw = null;
+        let version = 0;
+        try {
+          ({ content: raw, version } = await fs.read(path, { withVersion: true }));
+        } catch (e) {
+          // 既定値から始めてよいのは「無い」ときだけ。ほかの失敗は、読めなかったのであって、無いのではない
+          if (!(e && e.code === 'ENOENT')) throw e;
+        }
+        let current;
+        if (raw === null) {
+          current = defaultValue === undefined ? null : JSON.parse(JSON.stringify(defaultValue));
+        } else {
+          try {
+            current = JSON.parse(raw);
+          } catch (e) {
+            throw new Error(`${path} is not valid JSON (${e.message})`);
+          }
+        }
+        const next = await updater(current, version);
+        if (next === null || next === undefined) return { value: current, version, written: false };
+        try {
+          await fs.write(path, JSON.stringify(next, null, 2), { overwrite: true, ifVersion: version, silent: true });
+          return { value: next, version: version + 1, written: true };
+        } catch (e) {
+          // 読んでから書くまでに誰かが書いた（無かった物が作られた、も含む）。読み直して当て直す
+          if (!(e && e.code === 'ESTALE') || attempts >= maxAttempts) throw e;
+        }
+      }
+    },
     async readBinary(path) {
       return await global.MetaOS.fs.read(path, { encoding: 'binary' });
     },

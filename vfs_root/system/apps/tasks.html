@@ -208,7 +208,8 @@
     <script>
       let currentFilter = 'all';
       let allTasks = [];
-      const State = { loadErrors: [], showCompleted: false };
+      // unreadable: 読めなかった月のファイル（マウント表が変わったら読み直す）
+      const State = { loadErrors: [], unreadable: [], showCompleted: false };
 
       // toISOString() は UTC。JST では 0〜9 時のあいだ **前日**になり、
       // 「今日」と「期限切れ」の分かれ目が 1 日ずれる（2026-08-24 / T-0193 で実際にずれていた）。
@@ -236,6 +237,7 @@
           unreadable: (n) => `${n} 件のファイルが読めませんでした（タスクが欠けて見えます）: `,
           showCompleted: '完了したものを表示',
           hideCompleted: '完了したものを隠す',
+          saveFailed: '保存に失敗しました: ',
         },
         'en-US': {
           overdue: 'Overdue',
@@ -248,16 +250,24 @@
           unreadable: (n) => `${n} file(s) could not be read (tasks may be missing): `,
           showCompleted: 'Show completed',
           hideCompleted: 'Hide completed',
+          saveFailed: 'Could not save: ',
         },
       };
       const t = (k) => (T[LOCALE] || T['en-US'])[k];
 
       const DOM = (id) => document.getElementById(id);
 
+      // 月のファイルは「タスクの一覧」。読めた中身が一覧でなければ、読めなかったのと同じに扱う（上書きしない）
+      const asTaskList = (value, path) => {
+        if (!Array.isArray(value)) throw new Error(`${path} is not a list`);
+        return value;
+      };
+
       const TaskAPI = {
         async getTasks() {
           if (!window.MetaOS) return [];
           State.loadErrors = [];
+          State.unreadable = [];
           let files = [];
           try {
             files = await MetaOS.fs.list('data/apps/tasks');
@@ -274,6 +284,7 @@
             } catch (e) {
               // 捨てると「タスクが無い」に見える。数えて画面に出す。
               State.loadErrors.push(`${path} (${e.message})`);
+              State.unreadable.push(path);
             }
           }
           return all;
@@ -281,7 +292,6 @@
         async addTask(title, dueDate = '', priority = 'medium') {
           const monthKey = currentMonthKey();
           const path = `data/apps/tasks/${monthKey}.json`;
-          const tasks = await App.FS.readJson(path, []);
           const newTask = {
             id: Date.now().toString(),
             title: title.trim(),
@@ -290,25 +300,48 @@
             priority,
             created_at: new Date().toISOString(),
           };
-          tasks.push(newTask);
-          await App.FS.writeJson(path, tasks);
+          // 読んで → 足して → 書く（App.FS.updateJson）。読めなかった月には足さない（投げる）: [] から始めて書くと、
+          // その月は「いま足した 1 件だけ」になる。無い月だけ、空から作る。月のファイルは AI も書くので、版の照合つきで（T-1435）
+          await App.FS.updateJson(path, (tasks) => [...asTaskList(tasks, path), newTask], []);
           App.AI.logEvent(`User added a new task: "${newTask.title}"`, 'task_added');
           return newTask;
         },
+        /**
+         * id のタスクを持つ月のファイルを探して fn(tasks, index) で直す。直したら true、どの月にも無ければ false。
+         * 読めない月は飛ばして探し続けるが、どこにも見つからなかったときは「無い」と答えずに投げる
+         * （そのタスクは、読めなかった月の中に在るのかもしれない）。
+         */
         async _update(id, fn) {
           if (!window.MetaOS) return false;
+          let files = [];
           try {
-            const files = await MetaOS.fs.list('data/apps/tasks');
-            for (const f of files.filter((x) => x.endsWith('.json'))) {
-              let tasks = await App.FS.readJson(f, []);
-              const idx = tasks.findIndex((t) => t.id === id);
-              if (idx !== -1) {
-                tasks = fn(tasks, idx);
-                await App.FS.writeJson(f, tasks);
-                return true;
-              }
+            files = await MetaOS.fs.list('data/apps/tasks');
+          } catch (e) {
+            return false; // まだ 1 件も無い
+          }
+          const unreadable = [];
+          for (const f of files.filter((x) => String(x).endsWith('.json'))) {
+            const path = String(f).includes('/') ? String(f) : `data/apps/tasks/${f}`;
+            let found = false;
+            try {
+              await App.FS.updateJson(
+                path,
+                (tasks) => {
+                  const idx = asTaskList(tasks, path).findIndex((t) => t.id === id);
+                  if (idx === -1) return null;
+                  found = true;
+                  return fn(tasks, idx);
+                },
+                [],
+              );
+            } catch (e) {
+              if (found) throw e; // 見つけたのに書けなかった
+              unreadable.push(e);
+              continue;
             }
-          } catch (e) {}
+            if (found) return true;
+          }
+          if (unreadable.length) throw unreadable[0];
           return false;
         },
         async updateTask(id, updates) {
@@ -478,6 +511,12 @@
         render();
       }
 
+      // 書けなかったときは理由を出し、入力はそのままにする（黙って進むと、足した・変えたように見える）
+      function reportWriteError(e) {
+        AppUI.notify(t('saveFailed') + ((e && e.message) || e), 'error');
+        render();
+      }
+
       async function addTask() {
         const input = document.getElementById('task-input');
         const dateInput = document.getElementById('task-date');
@@ -485,7 +524,12 @@
 
         if (!input.value.trim()) return;
 
-        await TaskAPI.addTask(input.value, dateInput.value, priority);
+        try {
+          await TaskAPI.addTask(input.value, dateInput.value, priority);
+        } catch (e) {
+          reportWriteError(e);
+          return;
+        }
 
         input.value = '';
         dateInput.value = ''; // Reset date
@@ -493,7 +537,12 @@
       }
 
       async function toggle(id) {
-        await TaskAPI.toggleTask(id);
+        try {
+          await TaskAPI.toggleTask(id);
+        } catch (e) {
+          reportWriteError(e);
+          return;
+        }
         render();
       }
       async function del(id) {
@@ -507,7 +556,12 @@
           ],
         });
         if (res && res.action) {
-          await TaskAPI.deleteTask(id);
+          try {
+            await TaskAPI.deleteTask(id);
+          } catch (e) {
+            reportWriteError(e);
+            return;
+          }
           render();
         }
       }
@@ -539,12 +593,17 @@
 
         if (!title.trim()) return;
 
-        await TaskAPI.updateTask(id, {
-          title,
-          priority,
-          dueDate,
-          description,
-        });
+        try {
+          await TaskAPI.updateTask(id, {
+            title,
+            priority,
+            dueDate,
+            description,
+          });
+        } catch (e) {
+          reportWriteError(e);
+          return;
+        }
 
         closeTaskModal();
         render();
@@ -562,15 +621,37 @@
           ],
         });
         if (res && res.action) {
-          await TaskAPI.deleteTask(id);
+          try {
+            await TaskAPI.deleteTask(id);
+          } catch (e) {
+            reportWriteError(e);
+            return;
+          }
           closeTaskModal();
           render();
         }
       }
 
+      /**
+       * マウント表が変わった知らせ（同期のプロバイダが名乗った・外れた。changedProperties に isMountPoint）が、
+       * 読めなかったファイル paths のどれかの上で起きたか。起動の直後、プロバイダが名乗る前の読みは失敗する。
+       * OS はそれを覚えておかないので、読み手がこの知らせで読み直す（notes.html の rereadOnMount と同じ判定。T-1432・T-1435）。
+       */
+      function mountChangeCovers(m, paths) {
+        const p = m && typeof m.path === 'string' ? m.path : null;
+        if (p === null || !Array.isArray(paths) || paths.length === 0) return false;
+        if (!Array.isArray(m.changedProperties) || !m.changedProperties.includes('isMountPoint')) return false;
+        return paths.some((x) => p === '' || x === p || x.startsWith(p + '/'));
+      }
+
       // Reactive Update
       if (window.MetaOS && MetaOS.system && MetaOS.system.on) {
         MetaOS.system.on('vfs_mutation', (mutation) => {
+          // 読めなかった月が在り、その上のマウント表が変わった（同期のプロバイダが名乗った）: 読み直す
+          if (mountChangeCovers(mutation, State.unreadable)) {
+            render();
+            return;
+          }
           // If tasks DB changes, refresh list
           if (mutation.path.startsWith('data/apps/tasks/')) {
             console.log('Task DB mutated, reloading...');

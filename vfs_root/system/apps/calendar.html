@@ -220,17 +220,25 @@
       let DATE_LOCALE = 'en';
 
       // --- Domain API ---
+      const eventsPath = (monthKey) => `data/apps/events/${monthKey}.json`;
+      // 月のファイルは「予定の一覧」。読めた中身が一覧でなければ、読めなかったのと同じに扱う（上書きしない）
+      const asEventList = (value, path) => {
+        if (!Array.isArray(value)) throw new Error(`${path} is not a list`);
+        return value;
+      };
       const CalendarAPI = {
         async getEvents(monthKey) {
           // 「ファイルが無い（その月は予定なし）」と「壊れていて読めない」を分ける。
           // App.FS.readJson は両方を既定値に潰すので、ここでは使わない。
           // 潰すと、壊れた月が「予定なし」に見え、それを根拠に判断してしまう。
-          const path = `data/apps/events/${monthKey}.json`;
+          const path = eventsPath(monthKey);
           let raw;
           try {
             raw = await MetaOS.fs.read(path);
           } catch (e) {
-            return [];
+            // 予定なしは「無い」ときだけ。中身がこの端末に無く取り寄せられなかった、などは読めなかったのであって、空ではない（T-1435）
+            if (e && e.code === 'ENOENT') return [];
+            throw new Error(`Could not read ${path} (${e.message})`);
           }
           let events;
           try {
@@ -241,54 +249,73 @@
           }
           return events.sort((a, b) => String(a.date).localeCompare(String(b.date)));
         },
+        // 足す・消す・変えるは「読んで → 直して → 書く」（App.FS.updateJson）。読めなかった月には書かない（投げる）:
+        // [] から始めて書くと、その月は「今回の 1 件だけ」になる。無い月だけ、空から作る。
+        // 月のファイルは取り込み（google_cal_sync）・AI も書くので、版の照合つきで（T-1435）
         async addEvent(title, date, time = '', note = '', endTime = '') {
-          const monthKey = date.slice(0, 7);
-          const path = `data/apps/events/${monthKey}.json`;
-          const events = await App.FS.readJson(path, []);
+          const path = eventsPath(date.slice(0, 7));
           const newEvent = { id: Date.now().toString(), title: title.trim(), date, time, endTime, note };
-          events.push(newEvent);
-          await App.FS.writeJson(path, events);
+          await App.FS.updateJson(path, (events) => [...asEventList(events, path), newEvent], []);
           App.AI.logEvent(`User added a calendar event: "${title}" on ${date}`, 'event_added');
           return newEvent;
         },
         async deleteEvent(id, dateStr) {
-          const monthKey = dateStr.slice(0, 7);
-          const path = `data/apps/events/${monthKey}.json`;
-          let events = await App.FS.readJson(path, []);
-          const initialLen = events.length;
-          const eventToDelete = events.find((e) => e.id === id);
-          events = events.filter((e) => e.id !== id);
-          if (events.length !== initialLen) {
-            await App.FS.writeJson(path, events);
-            if (eventToDelete) App.AI.logEvent(`User deleted event: "${eventToDelete.title}"`, 'event_deleted');
-            return true;
-          }
-          return false;
+          const path = eventsPath(dateStr.slice(0, 7));
+          let deleted = null;
+          await App.FS.updateJson(
+            path,
+            (events) => {
+              deleted = asEventList(events, path).find((e) => e.id === id) || null;
+              return deleted ? events.filter((e) => e.id !== id) : null;
+            },
+            [],
+          );
+          if (!deleted) return false;
+          App.AI.logEvent(`User deleted event: "${deleted.title}"`, 'event_deleted');
+          return true;
         },
         async updateEvent(id, updates) {
           // 消して足し直すと **id が作り直される**。Google 由来の予定は id で突き合わせているので、
           // 編集するたびに同期で二重になる。また allDay など知らないキーも落ちる。
-          // だから「その場で書き換える」。月をまたぐときだけ、旧月から外して新月へ移す。
+          // だから「その場で書き換える」。月をまたぐときだけ、新月へ足して旧月から外す。
           const { originalDate, date, title, time, endTime, note } = updates;
           const fromKey = String(originalDate || date).slice(0, 7);
           const toKey = String(date).slice(0, 7);
-          const fromPath = `data/apps/events/${fromKey}.json`;
-          const list = await App.FS.readJson(fromPath, []);
-          const i = list.findIndex((e) => e.id === id);
-          if (i < 0) return null;
-          const merged = { ...list[i], title: String(title).trim(), date, time, endTime, note };
-          // 時刻を入れたなら、それは終日ではない
-          if (merged.time) delete merged.allDay;
+          const fromPath = eventsPath(fromKey);
+          const mergeInto = (old) => {
+            const next = { ...old, title: String(title).trim(), date, time, endTime, note };
+            // 時刻を入れたなら、それは終日ではない
+            if (next.time) delete next.allDay;
+            return next;
+          };
+          let merged = null;
           if (fromKey === toKey) {
-            list[i] = merged;
-            await App.FS.writeJson(fromPath, list);
+            await App.FS.updateJson(
+              fromPath,
+              (list) => {
+                const i = asEventList(list, fromPath).findIndex((e) => e.id === id);
+                if (i < 0) return null;
+                merged = mergeInto(list[i]);
+                list[i] = merged;
+                return list;
+              },
+              [],
+            );
+            if (!merged) return null;
           } else {
-            list.splice(i, 1);
-            await App.FS.writeJson(fromPath, list);
-            const toPath = `data/apps/events/${toKey}.json`;
-            const dst = await App.FS.readJson(toPath, []);
-            dst.push(merged);
-            await App.FS.writeJson(toPath, dst);
+            // 月をまたぐ: 先に移す先へ足し、それから元の月から外す。逆の順だと、移す先が読めなかったとき、
+            // 予定は元の月からも消える。途中で止まっても、残るのは二重（消えるのではない）で、やり直せば 1 つに戻る
+            const { value: src } = await App.FS.updateJson(fromPath, () => null, []);
+            const old = asEventList(src, fromPath).find((e) => e.id === id);
+            if (!old) return null;
+            merged = mergeInto(old);
+            const toPath = eventsPath(toKey);
+            await App.FS.updateJson(
+              toPath,
+              (dst) => [...asEventList(dst, toPath).filter((e) => e.id !== id), merged],
+              [],
+            );
+            await App.FS.updateJson(fromPath, (list) => asEventList(list, fromPath).filter((e) => e.id !== id), []);
           }
           App.AI.logEvent(`User updated a calendar event: "${merged.title}" on ${date}`, 'event_updated');
           return merged;
@@ -318,6 +345,7 @@
         currentDate: new Date(),
         events: [],
         modalDate: null,
+        unreadable: [], // 読めなかった月のファイル（マウント表が変わったら読み直す）
       };
 
       const DOM = (id) => document.getElementById(id);
@@ -338,9 +366,11 @@
         const err = DOM('load-error');
         try {
           State.events = await CalendarAPI.getCalendarItems(monthKey);
+          State.unreadable = [];
           err.classList.add('hidden');
         } catch (e) {
           State.events = [];
+          State.unreadable = [eventsPath(monthKey)];
           err.textContent = `Could not load the events for this month: ${e.message}`;
           err.classList.remove('hidden');
         }
@@ -533,6 +563,14 @@
 
       const cancelEventForm = () => toggleFormView(false);
 
+      // 書けなかったときは理由を出し、フォームはそのままにする（黙って閉じると、保存できたように見える）
+      function reportWriteError(e) {
+        AppUI.notify(
+          `${LOCALE === 'ja-JP' ? '保存に失敗しました' : 'Could not save'}: ${(e && e.message) || e}`,
+          'error',
+        );
+      }
+
       async function saveEventForm() {
         const [id, title, date, time, endTime, note, originalDate] = [
           'id',
@@ -546,10 +584,16 @@
         if (!title.trim() || !date) return;
 
         AppUI.showLoading('Saving...');
-        if (id) {
-          await CalendarAPI.updateEvent(id, { title, date, time, endTime, note, originalDate });
-        } else {
-          await CalendarAPI.addEvent(title, date, time, note, endTime);
+        try {
+          if (id) {
+            await CalendarAPI.updateEvent(id, { title, date, time, endTime, note, originalDate });
+          } else {
+            await CalendarAPI.addEvent(title, date, time, note, endTime);
+          }
+        } catch (e) {
+          AppUI.hideLoading();
+          reportWriteError(e);
+          return;
         }
         AppUI.hideLoading();
 
@@ -570,7 +614,13 @@
         });
         if (res && res.action) {
           AppUI.showLoading('Deleting...');
-          await CalendarAPI.deleteEvent(id, State.modalDate);
+          try {
+            await CalendarAPI.deleteEvent(id, State.modalDate);
+          } catch (e) {
+            AppUI.hideLoading();
+            reportWriteError(e);
+            return;
+          }
           AppUI.hideLoading();
           await render();
           openDayModal(State.modalDate);
@@ -593,6 +643,18 @@
           }
           openDayModal(cleanDateStr);
         }
+      }
+
+      /**
+       * マウント表が変わった知らせ（同期のプロバイダが名乗った・外れた。changedProperties に isMountPoint）が、
+       * 読めなかったファイル paths のどれかの上で起きたか。起動の直後、プロバイダが名乗る前の読みは失敗する。
+       * OS はそれを覚えておかないので、読み手がこの知らせで読み直す（notes.html の rereadOnMount と同じ判定。T-1432・T-1435）。
+       */
+      function mountChangeCovers(m, paths) {
+        const p = m && typeof m.path === 'string' ? m.path : null;
+        if (p === null || !Array.isArray(paths) || paths.length === 0) return false;
+        if (!Array.isArray(m.changedProperties) || !m.changedProperties.includes('isMountPoint')) return false;
+        return paths.some((x) => p === '' || x === p || x.startsWith(p + '/'));
       }
 
       // 置き場を data/events/ から data/apps/events/ へ移した（アプリのデータは data/apps/ に集める）。
@@ -665,6 +727,8 @@
         // 予定は外からも増える（取り込み・AI の書き込み）。開いたままの画面が古びないようにする。
         if (window.MetaOS && MetaOS.system && MetaOS.system.on) {
           MetaOS.system.on('vfs_mutation', (m) => {
+            // 読めなかった月が在り、その上のマウント表が変わった（同期のプロバイダが名乗った）: 読み直す
+            if (mountChangeCovers(m, State.unreadable)) return void render();
             if (m && typeof m.path === 'string' && m.path.startsWith('data/apps/events/')) render();
           });
         }
