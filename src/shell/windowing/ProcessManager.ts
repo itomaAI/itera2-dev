@@ -206,10 +206,28 @@ export class ProcessManager {
     }
   }
 
+  /** パスの短いハッシュ（djb2・8 桁の 16 進）。野良アプリの pid を一意にするためのもの */
+  static shortHash(text: string): string {
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
   /** 何のアプリか・どのエンジンに仕えるか・どの個体か を決める（規則は processIdentity.ts） */
   private _resolveProcessInfo(options: SpawnOptions, mover: Mover) {
     const basePath = options.path.split(/[?#]/)[0];
-    const identity = resolveApp(basePath, options.pid, this.appRegistry, () => this.configManager.homePath());
+
+    // 野良アプリ（登録簿に無く、名前も付けられなかった）のアプリの id。
+    // 英数以外を _ に潰すだけだと日本語パスが全部同じ id になるので、パスのハッシュを添える。
+    const safeName = basePath
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .slice(-40);
+    const strayApp = `app_${safeName}_${ProcessManager.shortHash(basePath)}`;
+
+    const identity = resolveApp(basePath, options.pid || strayApp, this.appRegistry, () =>
+      this.configManager.homePath(),
+    );
     const type: 'app' | 'daemon' = options.type || identity.defaultType;
     // エンジンが起こすものは、そのエンジンに仕える。OS・利用者は、仕える先を指せる（省けばルート）
     const engine = mover.kind === 'engine' ? mover.engine : options.engine || ROOT_ENGINE_ID;
