@@ -12,7 +12,7 @@ export class LpmlRenderer {
    * LPML文字列を表示用HTMLへ変換する。
    *
    * opts.streaming … 生成中かどうか。生成中は report/ask を開いたまま見せる。
-   * 確定後は成果物枠（Iteraの発話）が別に描かれるため、原稿側は畳んで重複を避ける。
+   * 確定後は成果物枠（エージェントの発話）が別に描かれるため、原稿側は畳んで重複を避ける。
    */
   formatStream(text: string, opts: { streaming?: boolean } = {}): string {
     const escape = (str: string) => {
