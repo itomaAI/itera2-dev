@@ -24,8 +24,10 @@ describe('BaseOperation.calculateHash', () => {
   });
 
   it('同じ中身なら 文字列・Uint8Array・Blob で同じ hash', async () => {
+    // jsdom の環境では TextEncoder の返す Uint8Array が別の realm のもので instanceof が合わないので、
+    // この realm の Uint8Array に写す（本体の分岐は変えていない。ブラウザでは realm は 1 つ）
     const text = 'hello, zip';
-    const bytes = new TextEncoder().encode(text);
+    const bytes = Uint8Array.from(new TextEncoder().encode(text));
     const h = await hashOf(text);
     expect(await hashOf(bytes)).toBe(h);
     expect(await hashOf(new Blob([bytes]))).toBe(h);
