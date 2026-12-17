@@ -111,6 +111,10 @@ export class VfsService {
    *   取れない stub を運ぶと、その時点で中身を取り戻す手段が無くなる。以前は warn して続行していた。
    * ★ 量では断らない（2026-10-21 山内さん）。「向こう側で動かす」は利用者にはできないので、断ると詰む。
    *   遅くても落とし切る。
+   * ★ 鍵の無いファイル（記録は「中身は手元に在る」と言うが、実物が無い）も stub と同じに扱う（T-1432）。
+   *   記録だけを信じて動かすと、新しいパスでは取り直せず、旧パスは向こう側からも消える（上と同じ失い方）。
+   *   だから動かす前に、部分木のファイルの鍵を 1 つずつ見る。費用は動かすファイルの数だけで、ここでしか払わない
+   *   （起動のたびに全部を突き合わせることはしない）。
    * ★ 例外は、プロバイダ自身が「向こう側でも動かせる」と申し出ている改名・移動（`opts.delegateMove`。
    *   RenameOp だけが付ける）。同じプロバイダの中で、行き先がゴミ箱でなく、動かすのがそのプロバイダ自身でなければ、
    *   先に onMove を頼み、true なら実体化せずに動かす（向こうを先に動かし、成功してから手元を動かす。
@@ -121,7 +125,7 @@ export class VfsService {
     principal: Principal,
     srcPath: string,
     destPath: string,
-    opts: { delegateMove?: boolean; origin?: string; verify?: boolean } = {},
+    opts: { delegateMove?: boolean; origin?: string } = {},
   ): Promise<void> {
     const id = this.pathResolver.getIdByPath(srcPath);
     if (!id) return;
@@ -129,23 +133,26 @@ export class VfsService {
     if (opts.delegateMove && (await this._delegateMove(opts.origin ?? principal.id, srcPath, destPath))) return;
 
     const stubs: string[] = [];
-    // verify のとき: 記録の上では中身が手元に在るファイル。実物を確かめる
+    // 記録の上では中身が手元に在るファイル。実物を確かめる
     const held: Array<{ path: string; ref: ContentRef }> = [];
     const collect = (nodeId: string, currentPath: string) => {
       const node = this.nodeStore.getNode(nodeId);
       if (!node) return;
       if (node.kind === 'file') {
         if (node.meta.syncState === 'stub') stubs.push(currentPath);
-        else if (opts.verify && node.contentRef) held.push({ path: currentPath, ref: node.contentRef });
+        else if (node.contentRef) held.push({ path: currentPath, ref: node.contentRef });
       } else if (node.kind === 'directory') {
         for (const child of this.nodeStore.getChildren(nodeId)) collect(child.id, `${currentPath}/${child.name}`);
       }
     };
     collect(id, srcPath);
-    // 鍵の無いファイルも、中身が手元に無いものとして同じ列に入れる（読みの口が stub に直して取り寄せる。T-1432）。
-    // 1 件ずつ実物を見るので、ふだんは行わない。錠の中で「鍵が無い」に当たった操作が、やり直す前に頼む
-    for (const h of held) {
-      if (!(await this.contentStore.exists(h.ref))) stubs.push(h.path);
+    // 鍵の無いファイルも、中身が手元に無いものとして同じ列に入れる（読みの口が stub に直して取り寄せる。T-1432）
+    for (let i = 0; i < held.length; i += VfsService.CONTENT_CHECK_BATCH) {
+      const batch = held.slice(i, i + VfsService.CONTENT_CHECK_BATCH);
+      const present = await Promise.all(batch.map((h) => this.contentStore.exists(h.ref)));
+      batch.forEach((h, j) => {
+        if (!present[j]) stubs.push(h.path);
+      });
     }
     if (stubs.length === 0) return;
 
@@ -711,13 +718,18 @@ export class VfsService {
         // 開いている間に書き直された・stub にされた（その鍵は消えてよい）ときも、いまのノードからやり直す。
         if (!ref || !isContentMissing(e) || e.key !== ref.key) throw e;
         if (attempt >= VfsService.MISSING_CONTENT_RETRIES) throw e;
-        if ((await this._demoteMissingContent(id, ref)) === 'present') throw e;
+        const outcome = await this._demoteMissingContent(id, ref);
+        if (outcome === 'present') throw e;
+        // 中身の欠けは一度に広く起きる。1 件見つけたら、残りも背後で見る（この読みは待たない）
+        if (outcome === 'demoted') this._sweepMissingContents();
       }
     }
   }
 
   /** 「鍵が無い」に当たった読みが、やり直す上限 */
   static readonly MISSING_CONTENT_RETRIES = 3;
+  /** 鍵を 1 つずつ見るときに、並べて出す数 */
+  static readonly CONTENT_CHECK_BATCH = 64;
 
   /**
    * 記録を実物に合わせる（T-1432）: ノードは `ref` を指しているのに、その鍵が無い → stub にする（{@link asStub}）。
@@ -725,7 +737,11 @@ export class VfsService {
    * 鍵が在るなら何もしない（'present'）。
    * 利用者の操作ではなく、核が事実を記録に写すだけなので、主体は核（読めた者なら誰の読みでも直る）。
    */
-  private async _demoteMissingContent(id: string, ref: ContentRef): Promise<'demoted' | 'changed' | 'present'> {
+  private async _demoteMissingContent(
+    id: string,
+    ref: ContentRef,
+    quiet = false,
+  ): Promise<'demoted' | 'changed' | 'present'> {
     if (!this.nodeStore.getNode(id)) return 'changed';
     const path = this.pathResolver.getPathById(id);
     return this.lockManager.acquire(path, async () => {
@@ -737,9 +753,49 @@ export class VfsService {
       const tx = new VfsTransaction(this.nodeStore, this.pathResolver, this.context.eventBus, SYSTEM_PRINCIPAL);
       tx.put(asStub(node));
       await tx.commit();
-      console.warn(`[VfsService] The contents of ${path} are not on this device (${ref.key}). Marked as a stub.`);
+      if (!quiet) {
+        console.warn(`[VfsService] The contents of ${path} are not on this device (${ref.key}). Marked as a stub.`);
+      }
       return 'demoted';
     });
+  }
+
+  /** 流れている、残りの突き合わせ（同時に 1 本だけ） */
+  private _missingSweep: Promise<void> | null = null;
+
+  /**
+   * 鍵の無いノードを 1 件見つけたら、残りも見る（T-1432）。中身の欠けは一度に広く起きるので、最初の 1 件が合図になる。
+   * ふだんは何もしない ＝ 鍵の一覧を取る費用は、欠けが見つかった端末だけが、見つかったときに払う（起動のたびには払わない）。
+   * 動いている間に流れるので、直すのは 1 件ずつ、錠の中で確かめ直してから（{@link _demoteMissingContent}）。
+   * 一覧に無いことだけでは決めない（その鍵を見る）。背後で流し、合図になった読みは待たない。
+   * 一覧が取れない・途中で失敗した ときは何も壊れない（残りは、読まれたときに 1 件ずつ直る）。
+   */
+  private _sweepMissingContents(): void {
+    if (this._missingSweep) return;
+    this._missingSweep = (async () => {
+      try {
+        const keys = new Set(await this.contentStore.getAllKeys());
+        const suspects: Array<{ id: string; ref: ContentRef }> = [];
+        for (const node of this.nodeStore.getAllNodes()) {
+          if (node.kind === 'file' && node.contentRef && !keys.has(node.contentRef.key)) {
+            suspects.push({ id: node.id, ref: node.contentRef });
+          }
+        }
+        let demoted = 0;
+        for (let i = 0; i < suspects.length; i++) {
+          if ((await this._demoteMissingContent(suspects[i].id, suspects[i].ref, true)) === 'demoted') demoted++;
+          // 数が多いときに、ほかの仕事を止めない
+          if (i % 50 === 49) await new Promise((r) => setTimeout(r, 0));
+        }
+        if (demoted > 0) {
+          console.warn(`[VfsService] ${demoted} more file(s) had no contents on this device. Marked as stubs.`);
+        }
+      } catch (e) {
+        console.warn('[VfsService] Could not check the other files against the stored contents:', e);
+      } finally {
+        this._missingSweep = null;
+      }
+    })();
   }
 
   /**
