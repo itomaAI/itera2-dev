@@ -259,7 +259,8 @@
        *   docs/manual/loom.md が実際に 0 バイトになった）。編集欄に本文が入るのは
        *   「編集」を押したときだけなので、空の編集欄が「利用者が消した」と解釈されていた。
        *   同じ経路で、A を編集したあと B を開いて「表示」を押すと、B に A の本文が入った。
-       * - editorPath … 編集欄がいまどの文書の本文を持っているか（読めなかった文書では null）
+       * - editorPath … 編集欄がいまどの文書の本文を持っているか（読めなかった文書では null）。
+       *                立てるのは openNote の読みが済んだときだけ（モードの切り替えは立てない。T-1430）
        * - dirty      … その文書に対して実際に編集が起きたか
        */
       let editorPath = null;
@@ -275,6 +276,30 @@
         if (!s.dirty) return { save: false, why: 'not-edited' };
         return { save: true, why: 'edited' };
       }
+
+      /**
+       * どちらの面を出すか。編集欄を出すのは、編集のモードで、かつ編集欄がいまの文書の本文を持っているときだけ。
+       * 読んでいる途中・読めなかった文書では、表示の面（骨組み・失敗の枠）のままにする（T-1430）。
+       */
+      function paneFor(s) {
+        return s.mode === 'edit' && !!s.currentPath && s.editorPath === s.currentPath ? 'editor' : 'viewer';
+      }
+
+      /**
+       * マウント表が変わった知らせ（同期のプロバイダが名乗った・外れた。changedProperties に isMountPoint）で、
+       * いまの文書を読み直すか。読めていない文書が、そのマウントの下に在るときだけ。
+       * 起動の直後、プロバイダが名乗る前に開いた文書は、中身が手元に無ければ読めていない。OS はそれを覚えておかないので、
+       * 読み手がこの知らせで読み直す（ホストの isMountChangeOver と同じ判定。T-1432・T-1430）。
+       */
+      function rereadOnMount(m, s) {
+        const p = m && typeof m.path === 'string' ? m.path : null;
+        if (p === null || !s.currentPath || s.editorPath === s.currentPath) return false;
+        if (!Array.isArray(m.changedProperties) || !m.changedProperties.includes('isMountPoint')) return false;
+        return p === '' || s.currentPath === p || s.currentPath.startsWith(p + '/');
+      }
+
+      /** 「開く」の通し番号。読みの結果を画面に当てるのは、いちばん新しい「開く」だけ（T-1430） */
+      let openSeq = 0;
 
       function toggleSidebar() {
         const sidebar = document.getElementById('sidebar');
@@ -434,36 +459,43 @@
         const viewer = document.getElementById('markdown-viewer');
         const editor = document.getElementById('markdown-editor-container');
         const textarea = document.getElementById('markdown-editor');
+        const on = 'px-3 py-1.5 rounded-md bg-panel text-text-main shadow-sm transition';
+        const off = 'px-3 py-1.5 rounded-md text-text-muted hover:text-text-main transition';
+        btnView.className = mode === 'edit' ? off : on;
+        btnEdit.className = mode === 'edit' ? on : off;
 
-        if (mode === 'edit') {
-          btnView.className = 'px-3 py-1.5 rounded-md text-text-muted hover:text-text-main transition';
-          btnEdit.className = 'px-3 py-1.5 rounded-md bg-panel text-text-main shadow-sm transition';
+        // ★ ここで editorPath を立てない・編集欄に fileContent を入れない（T-1430）。それをするのは openNote の読みが
+        //   済んだときだけ。以前はここで立てていたため、読みに失敗した文書で「編集」を押して打つと、
+        //   空（起こしたばかり）や前の文書の本文が、その文書に保存された。
+        if (paneFor({ mode, currentPath, editorPath }) === 'editor') {
           viewer.classList.add('hidden');
           editor.classList.remove('hidden');
-          textarea.value = fileContent;
-          editorPath = currentPath;
           textarea.focus();
-        } else {
-          btnEdit.className = 'px-3 py-1.5 rounded-md text-text-muted hover:text-text-main transition';
-          btnView.className = 'px-3 py-1.5 rounded-md bg-panel text-text-main shadow-sm transition';
-          editor.classList.add('hidden');
-          viewer.classList.remove('hidden');
-
-          // ★ ここで textarea を無条件に書き戻さない（T-0199）。編集が起きたときだけ保存する。
-          if (savePolicy({ currentPath, editorPath, dirty }).save) {
-            fileContent = textarea.value;
-            saveContent();
-          }
-          renderMarkdown(fileContent);
+          return;
         }
+        editor.classList.add('hidden');
+        viewer.classList.remove('hidden');
+        // 編集のモードだが、いまの文書を読めていない: 表示の面（骨組み・失敗の枠）のまま
+        if (mode === 'edit') return;
+
+        // ★ ここで textarea を無条件に書き戻さない（T-0199）。編集が起きたときだけ保存する。
+        if (savePolicy({ currentPath, editorPath, dirty }).save) {
+          fileContent = textarea.value;
+          saveContent();
+        }
+        // 読めていない文書では、前の文書の本文を描かない（骨組み・失敗の枠のまま。T-1430）
+        if (currentPath && editorPath === currentPath) renderMarkdown(fileContent);
       }
 
       async function openNote(path) {
+        const seq = ++openSeq;
         currentPath = path;
         // 読み終えるまでは、この文書に対する保存を成立させない（T-0199）
         editorPath = null;
         dirty = false;
         renderTree(allFiles);
+        // 編集のモードでも、読めるまでは表示の面（骨組み）。前の文書の本文が入った編集欄を、この文書の題の下に出さない（T-1430）
+        if (currentMode === 'edit') setMode('edit');
 
         document.getElementById('empty-state').classList.add('hidden');
         document.getElementById('content-view').classList.remove('hidden');
@@ -480,7 +512,10 @@
 
         try {
           // V2 API
-          fileContent = await MetaOS.fs.read(path);
+          const content = await MetaOS.fs.read(path);
+          // 待っている間に、より新しい「開く」が始まっていたら、その結果に任せる（この読みは画面に当てない。T-1430）
+          if (seq !== openSeq) return;
+          fileContent = content;
 
           renderMarkdown(fileContent);
           status.textContent = 'Synced';
@@ -490,8 +525,11 @@
           document.getElementById('markdown-editor').value = fileContent;
           editorPath = path;
           dirty = false;
+          // 編集のモードなら、ここで編集欄を出す
+          if (currentMode === 'edit') setMode('edit');
         } catch (e) {
-          body.innerHTML = `<div class="text-error p-4 border border-error/50 rounded bg-error/10">Failed to load: ${e.message}</div>`;
+          if (seq !== openSeq) return;
+          body.innerHTML = `<div class="text-error p-4 border border-error/50 rounded bg-error/10">Failed to load: ${MD.escape(e && e.message)}</div>`;
           status.textContent = 'Error';
         }
       }
@@ -771,13 +809,19 @@
               // ファイルが削除(DETACH)された場合は何もしない（あるいはホームに戻る等）
               if (seen.get(currentPath) === 'DETACH') {
                 // Optional: handle deletion if needed
-              } else if (currentMode !== 'edit') {
+              } else if (paneFor({ mode: currentMode, currentPath, editorPath }) !== 'editor') {
+                // 編集欄を出している間は読み直さない（打っている本文を守る）。読めていない文書は、編集のモードでも読み直す
                 openNote(currentPath);
               }
             }
           });
         }, 300);
         MetaOS.system.on('vfs_mutation', (mutation) => {
+          // マウント表が変わった: 読めていない文書がその下に在れば読み直す（一覧は変わらない）
+          if (rereadOnMount(mutation, { currentPath, editorPath })) {
+            openNote(currentPath);
+            return;
+          }
           if (mutation.path.startsWith('data/notes') || mutation.path.startsWith('data/')) {
             touched.set(mutation.path, mutation.type);
             reloadD();
