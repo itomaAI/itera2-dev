@@ -27,7 +27,7 @@ import {
   type ContentRef,
 } from './types';
 import type { NodeStore } from './NodeStore';
-import type { ContentStore } from './ContentStore';
+import { isContentMissing, type ContentStore } from './ContentStore';
 import type { PathResolver } from './PathResolver';
 import type { VfsEventBus } from './VfsEventBus';
 import { VfsLockManager } from './VfsLockManager';
@@ -37,6 +37,8 @@ import { WriteFileOp, AppendFileOp, MkdirOp, CreateStubOp } from './operations/W
 import { DeleteFileOp, RenameOp, CopyOp, RestoreOp } from './operations/TransferOps';
 import { SetAclOp, SetAclRecursiveOp } from './operations/AclOps';
 import type { ProviderManager } from './ProviderManager';
+import { VfsTransaction } from './VfsTransaction';
+import { asStub } from './stubNode';
 import { VFS_HARD_LIMITS } from '../../config/constants';
 import { VfsError, isVfsError } from './VfsError';
 import { copyJson } from './copyJson';
@@ -119,7 +121,7 @@ export class VfsService {
     principal: Principal,
     srcPath: string,
     destPath: string,
-    opts: { delegateMove?: boolean; origin?: string } = {},
+    opts: { delegateMove?: boolean; origin?: string; verify?: boolean } = {},
   ): Promise<void> {
     const id = this.pathResolver.getIdByPath(srcPath);
     if (!id) return;
@@ -127,16 +129,24 @@ export class VfsService {
     if (opts.delegateMove && (await this._delegateMove(opts.origin ?? principal.id, srcPath, destPath))) return;
 
     const stubs: string[] = [];
+    // verify のとき: 記録の上では中身が手元に在るファイル。実物を確かめる
+    const held: Array<{ path: string; ref: ContentRef }> = [];
     const collect = (nodeId: string, currentPath: string) => {
       const node = this.nodeStore.getNode(nodeId);
       if (!node) return;
       if (node.kind === 'file') {
         if (node.meta.syncState === 'stub') stubs.push(currentPath);
+        else if (opts.verify && node.contentRef) held.push({ path: currentPath, ref: node.contentRef });
       } else if (node.kind === 'directory') {
         for (const child of this.nodeStore.getChildren(nodeId)) collect(child.id, `${currentPath}/${child.name}`);
       }
     };
     collect(id, srcPath);
+    // 鍵の無いファイルも、中身が手元に無いものとして同じ列に入れる（読みの口が stub に直して取り寄せる。T-1432）。
+    // 1 件ずつ実物を見るので、ふだんは行わない。錠の中で「鍵が無い」に当たった操作が、やり直す前に頼む
+    for (const h of held) {
+      if (!(await this.contentStore.exists(h.ref))) stubs.push(h.path);
+    }
     if (stubs.length === 0) return;
 
     if (!this.providerManager) {
@@ -654,6 +664,10 @@ export class VfsService {
    * 読む相手（ノードの `contentRef` とそのときの版）を決め、`open` に渡す。stub は先に実体化する。
    * 🔴 `open` は、ノードを引いたのと**同じ同期区間**で呼ぶ（間に await を置かない）。`open` が最初にする保持
    * （ContentStore の `readBlob({ holder })`／`withBlob`）が、書き手の delete より必ず先に入るようにするため。
+   *
+   * 中身を開く口はここ 1 つ（T-1432）。記録は「中身は手元に在る」と言うのに鍵が無かったら、記録を実物に合わせて
+   * （{@link _demoteMissingContent}）、stub の道からやり直す。錠の中で中身を開く操作（追記・複写）は、
+   * 錠を出てこの口を通してからやり直す（BaseOperation の `retryWithContent`）。
    */
   private async _locateContent<T>(
     principal: Principal,
@@ -667,22 +681,65 @@ export class VfsService {
     if (id === undefined || id === null) throw new VfsError('ENOENT', `File not found: ${normPath}`);
     this.auth.checkNodePermission(principal, id, 'read');
 
-    let node = this.nodeStore.getNode(id)!;
-    if (node.kind !== 'file') throw new VfsError('EISDIR', `Cannot read directory as file: ${normPath}`);
+    for (let attempt = 0; ; attempt++) {
+      let node = this.nodeStore.getNode(id);
+      if (!node) throw new VfsError('ENOENT', `File not found: ${normPath}`);
+      if (node.kind !== 'file') throw new VfsError('EISDIR', `Cannot read directory as file: ${normPath}`);
 
-    if (node.meta.syncState === 'stub' && !opts.bypassFetch) {
-      if (!this.providerManager) throw new Error(`File is a stub but ProviderManager is not initialized.`);
+      if (node.meta.syncState === 'stub' && !opts.bypassFetch) {
+        if (!this.providerManager) throw new Error(`File is a stub but ProviderManager is not initialized.`);
 
-      const success = await this.providerManager.fetchContent(normPath);
-      if (!success) throw new VfsError('ESTUB', `Failed to fetch missing content for ${normPath}`);
+        const success = await this.providerManager.fetchContent(normPath);
+        if (!success) {
+          throw new VfsError(
+            'ESTUB',
+            `Failed to fetch missing content for ${normPath}: ${this.providerManager.explainFetchFailure(normPath)}.`,
+          );
+        }
 
-      node = this.nodeStore.getNode(id)!;
-      if (!node || node.meta.syncState === 'stub')
-        throw new Error(`Provider claimed success but file is still a stub.`);
+        node = this.nodeStore.getNode(id)!;
+        if (!node || node.meta.syncState === 'stub')
+          throw new Error(`Provider claimed success but file is still a stub.`);
+      }
+
+      const ref = node.contentRef;
+      try {
+        // 実体化のあとの版（実体化は writeFile なので版が上がる）。中身を読む前に取る
+        return await open(ref, node.meta.version);
+      } catch (e) {
+        // 開こうとした鍵が無い。記録を実物に合わせ（stub にする）、stub の道からやり直す。
+        // 開いている間に書き直された・stub にされた（その鍵は消えてよい）ときも、いまのノードからやり直す。
+        if (!ref || !isContentMissing(e) || e.key !== ref.key) throw e;
+        if (attempt >= VfsService.MISSING_CONTENT_RETRIES) throw e;
+        if ((await this._demoteMissingContent(id, ref)) === 'present') throw e;
+      }
     }
+  }
 
-    // 実体化のあとの版（実体化は writeFile なので版が上がる）。中身を読む前に取る
-    return open(node.contentRef, node.meta.version);
+  /** 「鍵が無い」に当たった読みが、やり直す上限 */
+  static readonly MISSING_CONTENT_RETRIES = 3;
+
+  /**
+   * 記録を実物に合わせる（T-1432）: ノードは `ref` を指しているのに、その鍵が無い → stub にする（{@link asStub}）。
+   * 錠の中で確かめ直す。待っている間に書き直された・stub にされた・動かされた・消されたなら何もしない（'changed'）。
+   * 鍵が在るなら何もしない（'present'）。
+   * 利用者の操作ではなく、核が事実を記録に写すだけなので、主体は核（読めた者なら誰の読みでも直る）。
+   */
+  private async _demoteMissingContent(id: string, ref: ContentRef): Promise<'demoted' | 'changed' | 'present'> {
+    if (!this.nodeStore.getNode(id)) return 'changed';
+    const path = this.pathResolver.getPathById(id);
+    return this.lockManager.acquire(path, async () => {
+      const node = this.nodeStore.getNode(id);
+      if (!node || node.kind !== 'file' || node.contentRef?.key !== ref.key) return 'changed';
+      if (this.pathResolver.getPathById(id) !== path) return 'changed';
+      if (await this.contentStore.exists(ref)) return 'present';
+
+      const tx = new VfsTransaction(this.nodeStore, this.pathResolver, this.context.eventBus, SYSTEM_PRINCIPAL);
+      tx.put(asStub(node));
+      await tx.commit();
+      console.warn(`[VfsService] The contents of ${path} are not on this device (${ref.key}). Marked as a stub.`);
+      return 'demoted';
+    });
   }
 
   /**

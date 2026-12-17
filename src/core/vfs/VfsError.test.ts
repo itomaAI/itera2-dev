@@ -17,7 +17,11 @@ function serviceWith(nodes: Record<string, any>) {
   svc.pathResolver = { normalizePath: (p: string) => p, getIdByPath: (p: string) => (p in nodes ? p : undefined) };
   svc.nodeStore = { getNode: (id: string) => nodes[id] };
   svc.auth = { checkNodePermission: () => {} };
-  svc.providerManager = { fetchContent: async () => false };
+  svc.providerManager = {
+    fetchContent: async () => false,
+    // 取り寄せられなかった理由は、プロバイダの番人が言う（T-1432）
+    explainFetchFailure: () => 'no sync provider covers this path',
+  };
   return svc as VfsService;
 }
 
@@ -38,6 +42,7 @@ describe('VfsError', () => {
 
     const e3: any = await svc.readBlob(AGENT_PRINCIPAL, 'stub.md').catch((e) => e);
     expect(e3.code).toBe('ESTUB');
+    expect(e3.message).toBe('Failed to fetch missing content for stub.md: no sync provider covers this path.');
   });
 
   it('VfsAuth: 権限が無ければ EACCES', () => {

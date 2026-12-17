@@ -4,9 +4,10 @@
  */
 
 import type { NodeStore } from './NodeStore';
-import { contentKey, parseContentKey, type ContentStore } from './ContentStore';
+import { parseContentKey, type ContentStore } from './ContentStore';
 import type { VfsNode } from './types';
 import { generateId } from '../../utils/id';
+import { reconcileMissingContents } from './stubNode';
 
 export interface FsckReport {
   circularReferencesFixed: number;
@@ -136,20 +137,16 @@ export class VfsFsck {
       console.warn('[VfsFsck] Failed to detect active backend, falling back to memory.');
     }
 
-    for (const node of nodesMap.values()) {
-      if (node.kind === 'file' && node.contentRef) {
-        referencedKeys.add(node.contentRef.key);
+    // A. インデックスはあるが実体がない場合（Missing Content）
+    // 記録を実物に合わせる: 中身が手元に無いノードは stub（T-1432。起動時の突き合わせと同じ関数）。
+    // 読むときにプロバイダから取り直す。空のファイルは作らない —— hash は前のまま中身だけ空の、
+    // 「向こう側と同じ」と記録されたファイルが出来てしまう。
+    const { stubs } = await reconcileMissingContents(this.nodeStore, this.contentStore, contentKeySet);
+    for (const stub of stubs) nodesMap.set(stub.id, stub);
+    report.missingContentsFixed += stubs.length;
 
-        // A. インデックスはあるが実体がない場合（Missing Content）
-        if (!contentKeySet.has(node.contentRef.key)) {
-          // エラークラッシュを防ぐため、空ファイルとして実体を再生成してリンクし直す
-          const newRef = await this.contentStore.write(contentKey(node.id, node.meta.version), '');
-          node.contentRef = newRef;
-          node.meta.size = 0;
-          await this.nodeStore.putNode(node);
-          report.missingContentsFixed++;
-        }
-      }
+    for (const node of nodesMap.values()) {
+      if (node.kind === 'file' && node.contentRef) referencedKeys.add(node.contentRef.key);
     }
 
     // 4. 実体はあるがインデックスがない場合（Dangling Content）
