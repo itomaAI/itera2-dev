@@ -803,7 +803,14 @@
   const syncLang = async () => {
     if (!osOwnsLang) return;
     try {
-      const appearance = await transport.requestHost('sys:get_config', { category: 'appearance' });
+      // 設定はホストの口（sys:get_config）から読む。'en' は既定の言語（src/config/config_layers.ts の DEFAULT_LOCALE）の写しで、
+      // locale が無いときと、口が答えないときに使う（T-1439。ミャク楽と同じ形）
+      let appearance = null;
+      try {
+        appearance = await transport.requestHost('sys:get_config', { category: 'appearance' });
+      } catch (e) {
+        /* 読めなければ既定の言語 */
+      }
       let locale = String((appearance && appearance.locale) || 'en');
       try {
         locale = Intl.getCanonicalLocales(locale)[0] || locale;
