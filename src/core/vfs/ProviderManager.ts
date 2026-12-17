@@ -178,6 +178,18 @@ export class ProviderManager {
     return await this.fetchPromises.get(path)!;
   }
 
+  /**
+   * 取り寄せられなかった理由（T-1432）。`fetchContent` が false を返した後に呼ぶ。
+   * 材料（担当が居るか・届くか）を持つのはここだけなので、ここで言う。文の途中に置く形（頭は小文字・句点なし）。
+   */
+  explainFetchFailure(path: string): string {
+    const info = this.findProviderForPath(path);
+    if (!info) return 'the contents are not on this device, and no sync provider covers this path';
+    if (!this.processes.isReachable(info.pid))
+      return `the contents are not on this device, and its sync provider (${info.pid}) is not running`;
+    return `its sync provider (${info.pid}) did not return the contents`;
+  }
+
   private _bindEventBus(): void {
     this.eventBus.subscribe((mutations) => {
       // 変更を該当するProviderごとに振り分ける

@@ -3,9 +3,9 @@
  * Itera OS VFS v2: Base Operation Pipeline
  */
 
-import { SYSTEM_PRINCIPAL, type Principal, type VfsNode } from '../types';
+import { SYSTEM_PRINCIPAL, type ContentRef, type Principal, type VfsNode } from '../types';
 import type { NodeStore } from '../NodeStore';
-import type { ContentStore } from '../ContentStore';
+import { isContentMissing, type ContentStore } from '../ContentStore';
 import type { PathResolver } from '../PathResolver';
 import type { VfsEventBus } from '../VfsEventBus';
 import type { VfsLockManager } from '../VfsLockManager';
@@ -49,6 +49,24 @@ export function isKernelPrincipal(principal: Principal): boolean {
   return principal.type === SYSTEM_PRINCIPAL.type && principal.id === SYSTEM_PRINCIPAL.id;
 }
 
+/**
+ * 錠の中で開こうとした中身が、手元に無かった（stub になっていた・鍵が無かった）という合図（T-1432）。
+ * 錠の中では取り寄せられない —— 取り寄せはプロバイダが同じパスへ書くので、錠の中で待つと互いに待って止まる。
+ * 投げて錠を出て、読みの口（VfsService。stub に直す・取り寄せる）を通してから、操作をやり直す。
+ */
+export class ContentAbsent extends Error {
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`The contents of ${path} are not on this device.`);
+    this.name = 'ContentAbsent';
+    this.path = path;
+  }
+}
+
+/** {@link ContentAbsent} で出てきた操作が、やり直す上限 */
+const CONTENT_RETRIES = 3;
+
 export abstract class BaseOperation<TArgs, TReturn> {
   protected ctx: VfsContext;
   /** この操作を起こした個体の印（T-0903）。省けば主体の id（個体が 1 つの者） */
@@ -57,6 +75,46 @@ export abstract class BaseOperation<TArgs, TReturn> {
   constructor(ctx: VfsContext, origin?: string) {
     this.ctx = ctx;
     this.origin = origin;
+  }
+
+  /**
+   * 錠の中で、ノードの中身を開く（T-1432）。手元に無ければ（stub・鍵が無い）{@link ContentAbsent} を投げる。
+   * {@link retryWithContent} の中で使う。中身を持たないファイル（stub でなく contentRef も無い）は `whenEmpty`。
+   */
+  protected async openHeld<T>(
+    node: VfsNode,
+    path: string,
+    read: (ref: ContentRef) => Promise<T>,
+    whenEmpty: () => T,
+  ): Promise<T> {
+    if (node.meta.syncState === 'stub') throw new ContentAbsent(path);
+    const ref = node.contentRef;
+    if (!ref) return whenEmpty();
+    try {
+      return await read(ref);
+    } catch (e) {
+      if (isContentMissing(e) && e.key === ref.key) throw new ContentAbsent(path);
+      throw e;
+    }
+  }
+
+  /**
+   * 操作を走らせ、{@link ContentAbsent} で出てきたら、`materialize`（錠の外）で中身を手元に置いてからやり直す（T-1432）。
+   * 取り寄せられなければ `materialize` が投げる（ESTUB）ので、そこで止まる（何も書かない）。
+   */
+  protected async retryWithContent<T>(
+    run: () => Promise<T>,
+    materialize: (absent: ContentAbsent) => Promise<void>,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await run();
+      } catch (e) {
+        if (!(e instanceof ContentAbsent)) throw e;
+        if (attempt >= CONTENT_RETRIES) throw new VfsError('ESTUB', `${e.message} Nothing was changed.`);
+        await materialize(e);
+      }
+    }
   }
 
   abstract execute(principal: Principal, args: TArgs): Promise<TReturn>;

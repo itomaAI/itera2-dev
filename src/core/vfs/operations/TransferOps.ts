@@ -4,7 +4,15 @@
  */
 
 import { BaseOperation } from './BaseOperation';
-import type { Principal, VfsNode, DeleteOptions, RenameOptions, CopyOptions, RestoreOptions } from '../types';
+import type {
+  ContentRef,
+  Principal,
+  VfsNode,
+  DeleteOptions,
+  RenameOptions,
+  CopyOptions,
+  RestoreOptions,
+} from '../types';
 import { VfsError } from '../VfsError';
 import { contentKey } from '../ContentStore';
 
@@ -268,7 +276,23 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
     return n;
   }
 
+  /**
+   * 写す元の中身が手元に無かった（錠の中で、stub になっていた・鍵が無かった）ら、錠を出て、写す元の部分木を
+   * 実物まで確かめて実体化してからやり直す（取れなければ ESTUB で止まり、何も写さない。T-1432）。
+   */
   async execute(principal: Principal, args: { srcPath: string; destPath: string; opts: CopyOptions }): Promise<string> {
+    const normSrc = this.ctx.pathResolver.normalizePath(args.srcPath);
+    const normDest = this.ctx.pathResolver.normalizePath(args.destPath);
+    return this.retryWithContent(
+      () => this.copyOnce(principal, args),
+      () => this.ctx.vfs._hydrateIfNeeded(principal, normSrc, normDest, { verify: true }),
+    );
+  }
+
+  private async copyOnce(
+    principal: Principal,
+    args: { srcPath: string; destPath: string; opts: CopyOptions },
+  ): Promise<string> {
     const { srcPath, destPath } = args;
     const normSrc = this.ctx.pathResolver.normalizePath(srcPath);
     const normDest = this.ctx.pathResolver.normalizePath(destPath);
@@ -318,8 +342,14 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
             this.checkQuota(sizeDelta, srcNode.flags.isSystem);
             reserveNodes(1);
 
-            if (!srcNode.contentRef) throw new Error('Source file has no content.');
-            const blob = await this.ctx.contentStore.readBlob(srcNode.contentRef);
+            const blob = await this.openHeld(
+              srcNode,
+              normSrc,
+              (ref) => this.ctx.contentStore.readBlob(ref),
+              () => {
+                throw new Error('Source file has no content.');
+              },
+            );
 
             const newNode: VfsNode = {
               id: this.generateId(),
@@ -363,6 +393,9 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
             // 写すノードの全部（根のフォルダ＋中身）を、1 つも作る前に（T-0830）
             reserveNodes(this.countCopyNodes(principal, srcId));
 
+            // 行き先へ書いた鍵。途中で止まったら消す（ノードはまだ無いので、残すと fsck が .lost+found に救出してしまう）
+            const written: ContentRef[] = [];
+
             const copyRecursive = async (sourceDirId: string, currentDestParentId: string | null) => {
               const children = this.ctx.nodeStore.getChildren(sourceDirId);
               for (const child of children) {
@@ -381,12 +414,18 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
                 };
 
                 if (child.kind === 'file') {
-                  if (child.contentRef) {
-                    const blob = await this.ctx.contentStore.readBlob(child.contentRef);
+                  const blob = await this.openHeld<Blob | null>(
+                    child,
+                    this.ctx.pathResolver.getPathById(child.id),
+                    (ref) => this.ctx.contentStore.readBlob(ref),
+                    () => null,
+                  );
+                  if (blob) {
                     newNode.contentRef = await this.ctx.contentStore.write(
                       contentKey(newId, newNode.meta.version),
                       blob,
                     );
+                    written.push(newNode.contentRef);
                   }
                   tx.put(newNode);
                   count++;
@@ -409,8 +448,13 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
             };
             tx.put(rootNewNode);
 
-            await copyRecursive(srcId, rootNewId);
-            await tx.commit();
+            try {
+              await copyRecursive(srcId, rootNewId);
+              await tx.commit();
+            } catch (e) {
+              for (const ref of written) await this.ctx.contentStore.delete(ref).catch(() => {});
+              throw e;
+            }
             return `Copied directory: ${normSrc} -> ${normDest} (${count} files)`;
           }
         }),

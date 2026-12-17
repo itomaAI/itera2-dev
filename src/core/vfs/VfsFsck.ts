@@ -4,9 +4,10 @@
  */
 
 import type { NodeStore } from './NodeStore';
-import { contentKey, parseContentKey, type ContentStore } from './ContentStore';
+import { parseContentKey, type ContentStore } from './ContentStore';
 import type { VfsNode } from './types';
 import { generateId } from '../../utils/id';
+import { asStub } from './stubNode';
 
 export interface FsckReport {
   circularReferencesFixed: number;
@@ -141,12 +142,13 @@ export class VfsFsck {
         referencedKeys.add(node.contentRef.key);
 
         // A. インデックスはあるが実体がない場合（Missing Content）
-        if (!contentKeySet.has(node.contentRef.key)) {
-          // エラークラッシュを防ぐため、空ファイルとして実体を再生成してリンクし直す
-          const newRef = await this.contentStore.write(contentKey(node.id, node.meta.version), '');
-          node.contentRef = newRef;
-          node.meta.size = 0;
-          await this.nodeStore.putNode(node);
+        // 記録を実物に合わせる: 中身が手元に無いノードは stub（T-1432）。読むときにプロバイダから取り直す。
+        // 空のファイルを作らない —— hash は前のまま中身だけ空の、「向こう側と同じ」と記録されたファイルが出来てしまう。
+        // 一覧に無いだけでは決めず、その鍵を 1 つ見てから直す（stub にすると、手元の中身への道が無くなるため）。
+        if (!contentKeySet.has(node.contentRef.key) && !(await this.contentStore.exists(node.contentRef))) {
+          const stub = asStub(node);
+          await this.nodeStore.putNode(stub);
+          nodesMap.set(stub.id, stub);
           report.missingContentsFixed++;
         }
       }

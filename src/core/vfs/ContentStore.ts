@@ -85,6 +85,28 @@ type Holder = string | symbol;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 鍵の実体が無い（T-1432）。ノードの記録は「中身は手元に在る」と言っているのに、その鍵が無いときに投げる。
+ * 読みの口（VfsService）はこれを見て、ノードを stub に直す。ほかの読みの失敗（OPFS の故障）とは分ける。
+ */
+export class ContentMissingError extends Error {
+  readonly key: string;
+
+  constructor(key: string, where: 'OPFS' | 'memory') {
+    super(`Content not found in ${where}: ${key}`);
+    this.name = 'ContentMissingError';
+    this.key = key;
+  }
+}
+
+/** instanceof は realm や束ね方で外れることがあるので、name でも見る（VfsError と同じ） */
+export function isContentMissing(err: unknown): err is ContentMissingError {
+  return (
+    err instanceof ContentMissingError ||
+    (typeof err === 'object' && err !== null && (err as Error).name === 'ContentMissingError')
+  );
+}
+
 export class ContentStore {
   private useOpfs: boolean = false;
   private rootHandlePromise: Promise<FileSystemDirectoryHandle> | null = null;
@@ -217,7 +239,7 @@ export class ContentStore {
   private async open(ref: ContentRef): Promise<Blob> {
     if (ref.backend === 'memory') {
       const blob = this.memoryStore.get(ref.key);
-      if (!blob) throw new Error(`Content not found in memory: ${ref.key}`);
+      if (!blob) throw new ContentMissingError(ref.key, 'memory');
       return blob;
     }
 
@@ -226,7 +248,7 @@ export class ContentStore {
       const fileHandle = await root.getFileHandle(ref.key);
       return await fileHandle.getFile();
     } catch (e: any) {
-      if (e.name === 'NotFoundError') throw new Error(`Content not found in OPFS: ${ref.key}`);
+      if (e.name === 'NotFoundError') throw new ContentMissingError(ref.key, 'OPFS');
       throw new Error(`OPFS Read Error: ${e.message || String(e)}`);
     }
   }
