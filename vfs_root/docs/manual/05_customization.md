@@ -126,7 +126,8 @@ the OS still boots: one configuration layer, no agent area, no boot document, an
 ### Area permissions (`acl.json`)
 
 On every boot the OS re-applies permissions to whole areas. The list lives in `system/config/acl.json` and is applied
-**top to bottom**: close the wide area first, then open the places inside it.
+**top to bottom**: close the wide area first, then open the places inside it. Where two entries overlap, the later one
+wins. Only files and folders whose permissions differ are rewritten, so a boot that changes nothing writes nothing.
 
 ```json
 {

@@ -915,8 +915,14 @@ export class VfsService {
     return new SetAclOp(this.context, origin).execute(principal, { path, acl });
   }
 
-  async setAclRecursive(who: Who, path: string, acl: AccessControlList): Promise<void> {
+  /** 部分木に ACL を当てる（書くのは ACL が違うノードだけ）。`opts.except` は歩かない部分木（T-1433） */
+  async setAclRecursive(
+    who: Who,
+    path: string,
+    acl: AccessControlList,
+    opts: { except?: readonly string[] } = {},
+  ): Promise<void> {
     const { principal, origin } = actorOf(who);
-    return new SetAclRecursiveOp(this.context, origin).execute(principal, { path, acl });
+    return new SetAclRecursiveOp(this.context, origin).execute(principal, { path, acl, except: opts.except });
   }
 }

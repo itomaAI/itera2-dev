@@ -165,18 +165,36 @@ export function resolveAreaAcl(
 export interface AclTarget {
   exists(principal: typeof SYSTEM_PRINCIPAL, path: string): boolean;
   mkdir(principal: typeof SYSTEM_PRINCIPAL, path: string): Promise<unknown>;
-  setAclRecursive(principal: typeof SYSTEM_PRINCIPAL, path: string, acl: AccessControlList): Promise<unknown>;
+  setAclRecursive(
+    principal: typeof SYSTEM_PRINCIPAL,
+    path: string,
+    acl: AccessControlList,
+    opts?: { except?: readonly string[] },
+  ): Promise<unknown>;
 }
 
-/** 並びのとおりに当てる。無い場所は飛ばす（`ensure` なら作る）。戻り値は実際に当てたパス。 */
+/**
+ * 並びのとおりに当てる（後の領域が勝つ）。無い場所は飛ばす（`ensure` なら作る）。戻り値は実際に当てたパス。
+ *
+ * 同じノードを 2 度書かない（T-1433）。結果は、並びの順に全部当てたときと同じ:
+ *   - 外側の領域を当てるとき、後で当てる内側の領域は除く（前は、いったん外側の ACL で書いてから、内側の ACL で書き直していた）
+ *   - 後の領域に丸ごと含まれる領域（同じ場所を含む）は当てない（全部上塗りされる）
+ * 当てる操作は ACL が違うノードだけ書くので、当て終わっている起動では 1 件も書かない。
+ */
 export async function applyAreaAcls(vfs: AclTarget, areas: readonly ResolvedArea[]): Promise<string[]> {
   const applied: string[] = [];
-  for (const area of areas) {
+  const inside = (inner: string, outer: string) => inner === outer || inner.startsWith(`${outer}/`);
+  for (let i = 0; i < areas.length; i++) {
+    const area = areas[i];
     if (!vfs.exists(SYSTEM_PRINCIPAL, area.path)) {
       if (!area.ensure) continue;
       await vfs.mkdir(SYSTEM_PRINCIPAL, area.path);
     }
-    await vfs.setAclRecursive(SYSTEM_PRINCIPAL, area.path, area.acl);
+    const later = areas.slice(i + 1).map((a) => a.path);
+    // 後の領域がここを覆う（ここが在るなら、その領域も在って、後で必ず当たる）
+    if (later.some((p) => inside(area.path, p))) continue;
+    const except = later.filter((p) => inside(p, area.path));
+    await vfs.setAclRecursive(SYSTEM_PRINCIPAL, area.path, area.acl, except.length > 0 ? { except } : undefined);
     applied.push(area.path);
   }
   return applied;
