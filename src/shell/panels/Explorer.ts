@@ -10,9 +10,11 @@ import type { Principal, VfsStat } from '../../core/vfs/types';
 import { VfsEventFormatter, type VfsEventItem } from '../../core/vfs/VfsEventFormatter';
 import { TreeView } from './TreeView';
 import { bindDragResize } from '../core/dragResize';
-import JSZip from 'jszip';
 import { triggerBrowserDownload } from '../../utils/download';
 import { t } from '../../i18n/i18n';
+
+// 🔴 グローバルの JSZip に頼らない（T-0491。SystemModal と同じ穴）。同梱を import する
+import JSZip from 'jszip';
 
 declare global {
   interface Window {
