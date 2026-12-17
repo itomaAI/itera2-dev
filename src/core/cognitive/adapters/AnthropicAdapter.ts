@@ -33,6 +33,9 @@ export class AnthropicAdapter extends BaseLLMAdapter {
       'anthropic-version': '2023-06-01',
     };
     if (this.relay) {
+      // 中継のときは、添付を中継の Files API の file_id で渡す（Renderer の _resolveAnthropicViaRelay）ので要る。
+      // 利用者の鍵の経路は本文へ base64 で載せるので、送らない。
+      headers['anthropic-beta'] = 'files-api-2025-04-14';
       // 中継の CORS が許可するのは Authorization / Content-Type / anthropic-version / anthropic-beta の 4 つだけ
       // （functions/src/llmProxy.ts の corsHeaders）。他のヘッダを足すと preflight で弾かれ、ブラウザからは一切通らない。
       Object.assign(headers, await this.relayAuthHeaders());
