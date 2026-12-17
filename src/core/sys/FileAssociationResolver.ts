@@ -7,6 +7,7 @@ import type { AppRegistry } from './AppRegistry';
 import type { VfsStat } from '../vfs/types';
 import type { VfsService } from '../vfs/VfsService';
 import type { VfsEventBus } from '../vfs/VfsEventBus';
+import { isMountChangeOver } from '../vfs/ProviderManager';
 import { SYSTEM_PRINCIPAL } from '../vfs/types';
 import { REGISTRY_LAYERS } from '../../config/config_layers';
 
@@ -43,7 +44,8 @@ export class FileAssociationResolver {
     const watched = new Set(this.registryDirs.map((dir) => `${dir}/associations.json`));
 
     eventBus.subscribe((events) => {
-      const isUpdated = events.some((e) => watched.has(e.path));
+      // 層のファイルが変わった／マウント表が変わって、その下の層を読めるかどうかが変わった（T-1432。ConfigManager と同じ）
+      const isUpdated = events.some((e) => watched.has(e.path) || isMountChangeOver(e, this.registryDirs));
       if (isUpdated) {
         this.loadAssociations();
       }

@@ -32,6 +32,23 @@ export interface ProviderInfo {
   capabilities: ProviderCapabilities;
 }
 
+/**
+ * その変更の知らせは「マウント表が変わった」（プロバイダが名乗った・外れた。{@link ProviderManager} が出す）で、
+ * `paths` のどれかがそのマウントの下に在るか（T-1432）。
+ *
+ * 同期の下のファイルは、担当のプロバイダが居ないと取り寄せられない（中身が手元に無いファイルの読みは ESTUB で失敗する）。
+ * 核はそれを覚えておかない: 失敗は失敗のまま返す。起動のときに読む読み手（設定・登録簿の層）は、プロバイダが名乗る前に
+ * 読むことが在るので、この知らせで自分のファイルを読み直す。読み直すかどうかを決めるのは読み手。
+ */
+export function isMountChangeOver(
+  event: Pick<VfsMutation, 'path' | 'changedProperties'>,
+  paths: readonly string[],
+): boolean {
+  if (!Array.isArray(event.changedProperties) || !event.changedProperties.includes('isMountPoint')) return false;
+  const mount = event.path;
+  return paths.some((p) => mount === '' || p === mount || p.startsWith(`${mount}/`));
+}
+
 export class ProviderManager {
   private mounts: Map<string, ProviderInfo> = new Map(); // normalizedPath -> ProviderInfo
   private fetchPromises: Map<string, Promise<boolean>> = new Map();
