@@ -10,6 +10,8 @@
  *   - 読めていない文書は、その上のマウント表が変わったら読み直す
  *     （起動の直後、同期のプロバイダが名乗る前の読みは失敗する。OS はそれを覚えておかない）
  *
+ *   - 編集した文書から離れるときは、離れる前に保存を出す（自動保存の待ち 1 秒の間に別の文書を開くと、その編集が保存されなかった）
+ *
  * 実装はコピーしない（README）。notes.html から 状態・判定・setMode・openNote を取り出して、偽の DOM と偽の MetaOS.fs の上で動かす。
  */
 import { describe, it, expect } from 'vitest';
@@ -66,6 +68,7 @@ function boot() {
   const MD = { escape: (s: unknown) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`) };
   const rendered: string[] = [];
   const saves: Array<{ path: string; text: string }> = [];
+  let saveGate: Promise<void> | undefined;
 
   const api = new Function(
     'document',
@@ -91,7 +94,10 @@ function boot() {
       rendered.push(text);
       el('markdown-body').innerHTML = `<p>${text}</p>`;
     },
-    () => saves.push({ path: api.state().currentPath, text: api.state().fileContent }),
+    () => {
+      saves.push({ path: api.state().currentPath, text: api.state().fileContent });
+      return saveGate;
+    },
   );
 
   const flush = async () => {
@@ -108,7 +114,13 @@ function boot() {
   };
   const pane = () => (el('markdown-editor-container').classList.contains('hidden') ? 'viewer' : 'editor');
   const viewerShown = () => !el('markdown-viewer').classList.contains('hidden');
-  return { api, el, settle, fail, pane, viewerShown, rendered, saves, pending };
+  /** 保存が済むのを止めておく。返した関数を呼ぶと済む */
+  const holdSaves = () => {
+    let release!: () => void;
+    saveGate = new Promise<void>((ok) => (release = ok));
+    return release;
+  };
+  return { api, el, settle, fail, pane, viewerShown, rendered, saves, pending, flush, holdSaves };
 }
 
 describe('notes: a document that was not read is not treated as read (T-1430)', () => {
@@ -272,5 +284,56 @@ describe('notes: rereadOnMount', () => {
     expect(api.rereadOnMount({ type: 'MUTATE', path: '' }, unread)).toBe(false);
     expect(api.rereadOnMount(mount(undefined), unread)).toBe(false);
     expect(api.rereadOnMount(undefined, unread)).toBe(false);
+  });
+});
+
+describe('notes: an edit is saved before its document is left (T-1430)', () => {
+  const A = 'data/notes/a.md';
+  const B = 'data/notes/b.md';
+
+  it('opening another document right after an edit saves the edit first, to the document it was made in', async () => {
+    const t = boot();
+    t.api.openNote(A);
+    await t.settle(A, 'A text');
+    t.api.setMode('edit');
+    t.api.type('A text, edited');
+
+    t.api.openNote(B);
+    expect(t.saves).toEqual([{ path: A, text: 'A text, edited' }]);
+    await t.flush();
+    await t.settle(B, 'B text');
+    expect(t.api.state().editorPath).toBe(B);
+    expect(t.el('markdown-editor').value).toBe('B text');
+    expect(t.saves.length).toBe(1);
+  });
+
+  it('reads the next document only after that save has settled', async () => {
+    const t = boot();
+    t.api.openNote(A);
+    await t.settle(A, 'A text');
+    t.api.setMode('edit');
+    t.api.type('A text, edited');
+    const release = t.holdSaves();
+
+    t.api.openNote(A); // 同じ文書を開き直す: 書き終える前の中身を読まない
+    await t.flush();
+    expect(t.pending.get(A)!.length).toBe(0);
+    release();
+    await t.flush();
+    expect(t.pending.get(A)!.length).toBe(1);
+    await t.settle(A, 'A text, edited');
+    expect(t.el('markdown-editor').value).toBe('A text, edited');
+  });
+
+  it('does not save when nothing was edited, or when the document was not read', async () => {
+    const t = boot();
+    t.api.openNote(A);
+    await t.settle(A, 'A text');
+    t.api.openNote(B);
+    await t.fail(B, 'no provider');
+    t.api.type('typed into nothing'); // 読めていない文書への打鍵は、編集ではない
+    t.api.openNote(A);
+    await t.flush();
+    expect(t.saves).toEqual([]);
   });
 });
