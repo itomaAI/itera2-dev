@@ -4,6 +4,7 @@
  *
  * 決まり:
  *  1. 錠は階層つき。2 つのパスは、同じか、片方がもう片方の祖先のとき「関係する」。
+ *     根（''）は全部のパスの祖先。
  *  2. 取り手は、呼ばれたその場（await を挟まない区間）で、自分の全部のパスを予約する。
  *  3. 取り手が待つのは、自分より先に予約した、関係する取り手だけ。
  *
@@ -65,13 +66,14 @@ export class VfsLockManager {
     }
   }
 
-  /**
-   * 2 つのパスが関係するか（同じ・祖先・子孫）。
-   * NOTE: 根（''）はどのパスとも関係しない（'' + '/' で始まるパスは無いため）。
-   * これは前からの挙動で、ここでは変えていない。
-   */
+  /** a は b を覆うか: 同じパスか、a が b の祖先。根（''）は全部のパスの祖先。 */
+  private _covers(a: string, b: string): boolean {
+    return a === '' || a === b || b.startsWith(a + '/');
+  }
+
+  /** 2 つのパスが関係するか（同じ・祖先・子孫）。 */
   private _related(a: string, b: string): boolean {
-    return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+    return this._covers(a, b) || this._covers(b, a);
   }
 
   private _normalize(path: string): string {

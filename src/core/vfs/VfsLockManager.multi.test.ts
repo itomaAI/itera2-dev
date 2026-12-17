@@ -211,7 +211,7 @@ const related = (a: string, b: string) => covers(a, b) || covers(b, a);
 const overlap = (xs: string[], ys: string[]) => xs.some((x) => ys.some((y) => related(x, y)));
 
 /** この試験が使うパスの集まり（狭い木に寄せて、重なりを多くする） */
-const POOL = ['p', 'p/a', 'p/a/x', 'p/b', 'q', 'q/c', 'r'];
+const POOL = ['', 'p', 'p/a', 'p/a/x', 'p/b', 'q', 'q/c', 'r'];
 
 describe('VfsLockManager: random schedule', () => {
   it.each([1, 2, 3, 4, 5])(
@@ -268,4 +268,76 @@ describe('VfsLockManager: random schedule', () => {
     },
     12000,
   );
+});
+
+/* ---------------- 根のパス ---------------- */
+
+describe('VfsLockManager: the root path', () => {
+  it('acquire("") waits for an operation in flight below it', async () => {
+    const lm = new VfsLockManager();
+    const order: string[] = [];
+    const g = gate();
+
+    const below = lm.acquire('data/x.txt', async () => {
+      order.push('below:enter');
+      await g.wait;
+      order.push('below:exit');
+    });
+    const root = lm.acquire('', async () => {
+      order.push('root');
+    });
+
+    await sleep(10);
+    expect(order).toEqual(['below:enter']);
+
+    g.open();
+    expect(await within(Promise.all([below, root]))).toBe('SETTLED');
+    expect(order).toEqual(['below:enter', 'below:exit', 'root']);
+    expect(mapSize(lm)).toBe(0);
+  });
+
+  it('an operation below waits while the root is held', async () => {
+    const lm = new VfsLockManager();
+    const order: string[] = [];
+    const g = gate();
+
+    const root = lm.acquire('', async () => {
+      order.push('root:enter');
+      await g.wait;
+      order.push('root:exit');
+    });
+    const below = lm.acquire('data/deep/y.txt', async () => {
+      order.push('below');
+    });
+
+    await sleep(10);
+    expect(order).toEqual(['root:enter']);
+
+    g.open();
+    expect(await within(Promise.all([root, below]))).toBe('SETTLED');
+    expect(order).toEqual(['root:enter', 'root:exit', 'below']);
+  });
+
+  it('a multi-path acquire that includes the root holds everything', async () => {
+    const lm = new VfsLockManager();
+    const order: string[] = [];
+    const g = gate();
+
+    const both = lm.acquireMultiple(['', 'data/x.txt'], async () => {
+      order.push('both:enter');
+      await g.wait;
+      order.push('both:exit');
+    });
+    const elsewhere = lm.acquire('other/z.txt', async () => {
+      order.push('elsewhere');
+    });
+
+    await sleep(10);
+    expect(order).toEqual(['both:enter']);
+
+    g.open();
+    expect(await within(Promise.all([both, elsewhere]))).toBe('SETTLED');
+    expect(order).toEqual(['both:enter', 'both:exit', 'elsewhere']);
+    expect(mapSize(lm)).toBe(0);
+  });
 });
