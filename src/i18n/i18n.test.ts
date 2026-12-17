@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { I18n, canonicalLocale, localeChain, sanitizeMessages, formatMessage, escapeHtml, isMessage } from './i18n';
+import {
+  I18n,
+  i18n,
+  canonicalLocale,
+  localeChain,
+  sanitizeMessages,
+  formatMessage,
+  escapeHtml,
+  isMessage,
+} from './i18n';
 import { applyStaticTexts, bindText, startStaticTexts } from './staticTexts';
 
 /**
@@ -153,6 +162,8 @@ describe('静的な文（data-i18n）', () => {
   });
 
   it('bindText は印を付けて今の言語で書く', () => {
+    // 全体の辞書の初期値は配布物ごとに違う（ミャク楽は ja）。ここでは英語に揃えて見る
+    i18n.set('en', {});
     const el = document.createElement('span');
     bindText(el, 'common.cancel');
     expect(el.getAttribute('data-i18n')).toBe('common.cancel');

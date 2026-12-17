@@ -146,6 +146,25 @@ function cachedHistory() {
   ];
 }
 
+/** 期限の切れた控え（Gemini は上げ直す。試験はミャク楽の物を持ってきた・T-1439） */
+function expiredHistory() {
+  seq = 0;
+  return [
+    turn('user', [
+      { text: '期限の切れた控え' },
+      {
+        media: {
+          ...media('data/expired.png', 'image/png'),
+          metadata: {
+            gemini: { fileUri: 'files/own-old', expirationTime: '2026-01-02T03:30:00Z', name: 'files/own-old' },
+            relay: { gemini: { fileUri: 'files/relay-old', expirationTime: '2026-01-02T03:30:00Z', name: 'x' } },
+          },
+        },
+      },
+    ]),
+  ];
+}
+
 function stateOf(turns: any[]) {
   return {
     history: { get: () => turns },
@@ -261,6 +280,12 @@ describe('各社へ送る本文の金型', () => {
     it(`${kind}: 上げるのに失敗したとき`, async () => {
       failUploads = true;
       expect(await project(kind, fullHistory())).toMatchSnapshot();
+    });
+  }
+
+  for (const kind of ['gemini-key', 'gemini-relay'] as Kind[]) {
+    it(`${kind}: 期限の切れた控えは上げ直す`, async () => {
+      expect(await project(kind, expiredHistory())).toMatchSnapshot();
     });
   }
 

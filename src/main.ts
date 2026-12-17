@@ -64,6 +64,7 @@ async function runBoot(loader: HTMLElement | null): Promise<void> {
 function renderWaiting(loader: HTMLElement, original: { className: string; html: string }): void {
   renderBootFailure(loader, t('boot.waiting.message'), {
     title: t('boot.waiting.title'),
+    failedText: (label, reason) => t('boot.action.failed', { label, reason }),
     hint: t('boot.waiting.hint'),
     actions: [
       {

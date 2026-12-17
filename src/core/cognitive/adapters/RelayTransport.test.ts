@@ -87,8 +87,10 @@ describe('Anthropic 形式', () => {
     expect(headers['x-api-key']).toBeUndefined();
     expect(headers['anthropic-dangerous-direct-browser-access']).toBeUndefined();
     expect(headers['anthropic-version']).toBe('2023-06-01');
-    // itera2-dev の Anthropic アダプタは anthropic-beta（Files API）を送らない（添付は本文に base64 で載せる）
-    expect(Object.keys(headers).sort()).toEqual(['Authorization', 'Content-Type', 'anthropic-version'].sort());
+    // 中継のときは anthropic-beta（Files API）も送る。添付は中継の Files API の file_id で渡す（Renderer の _resolveAnthropicViaRelay・T-1439）
+    expect(Object.keys(headers).sort()).toEqual(
+      ['Authorization', 'Content-Type', 'anthropic-beta', 'anthropic-version'].sort(),
+    );
   });
 
   it('中継を使わないときは従来どおり各社へ直接、鍵つきで送る', async () => {

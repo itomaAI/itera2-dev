@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenStreamRow } from '../../api/DeviceStreams';
+import { i18n } from '../../i18n/i18n';
 import { DeviceStreamIndicator } from './DeviceStreamIndicator';
 
 /**
@@ -20,7 +21,7 @@ function world(initial: OpenStreamRow[]) {
       rows = next;
     },
     box: () => document.getElementById('device-stream-indicator'),
-    lines: () => [...document.querySelectorAll('#device-stream-indicator > div')] as HTMLElement[],
+    lines: () => Array.from(document.querySelectorAll('#device-stream-indicator > div')) as HTMLElement[],
   };
 }
 
@@ -33,6 +34,8 @@ const row = (pid: string, id: string, video: boolean, audio: boolean): OpenStrea
 });
 
 beforeEach(() => {
+  // ミャク楽の辞書の初期値は ja。画面の文を見る試験なので英語にそろえる
+  i18n.set('en', {});
   document.body.innerHTML = '';
 });
 

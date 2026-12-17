@@ -1163,6 +1163,55 @@ exports[`各社へ送る本文の金型 > gemini-key: 控えのある添付は�
 }"
 `;
 
+exports[`各社へ送る本文の金型 > gemini-key: 期限の切れた控えは上げ直す 1`] = `
+"{
+  "payload": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "SYS agent=Itera user=山内 lang=Japanese\\n\\n<system type=\\"time\\">\\nSession Started: <local>\\nTimestamp: 2026-01-02T03:04:06.000Z\\n</system>"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "<user_input>\\n期限の切れた控え\\n</user_input>"
+        },
+        {
+          "fileData": {
+            "fileUri": "files/direct-1",
+            "mimeType": "image/png"
+          }
+        }
+      ]
+    }
+  ],
+  "fetch": [
+    "POST https://generativelanguage.googleapis.com/upload/v1beta/files?key=…",
+    "POST https://upload.example/direct/1"
+  ],
+  "media": {
+    "1:data/expired.png": {
+      "gemini": {
+        "fileUri": "files/direct-1",
+        "expirationTime": "2099-01-01T00:00:00Z",
+        "name": "files/direct-1"
+      },
+      "relay": {
+        "gemini": {
+          "fileUri": "files/relay-old",
+          "expirationTime": "2026-01-02T03:30:00Z",
+          "name": "x"
+        }
+      }
+    }
+  }
+}"
+`;
+
 exports[`各社へ送る本文の金型 > gemini-nokey: ひととおりの形を持つ履歴 1`] = `
 "{
   "payload": [
@@ -1865,6 +1914,55 @@ exports[`各社へ送る本文の金型 > gemini-relay: 控えのある添付は
         },
         "anthropic": {
           "fileId": "file_cached"
+        }
+      }
+    }
+  }
+}"
+`;
+
+exports[`各社へ送る本文の金型 > gemini-relay: 期限の切れた控えは上げ直す 1`] = `
+"{
+  "payload": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "SYS agent=Itera user=山内 lang=Japanese\\n\\n<system type=\\"time\\">\\nSession Started: <local>\\nTimestamp: 2026-01-02T03:04:06.000Z\\n</system>"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "<user_input>\\n期限の切れた控え\\n</user_input>"
+        },
+        {
+          "fileData": {
+            "fileUri": "files/relay-1",
+            "mimeType": "image/png"
+          }
+        }
+      ]
+    }
+  ],
+  "fetch": [
+    "POST https://relay.example/llmProxy/google/upload/v1beta/files",
+    "POST https://upload.example/relay/1"
+  ],
+  "media": {
+    "1:data/expired.png": {
+      "gemini": {
+        "fileUri": "files/own-old",
+        "expirationTime": "2026-01-02T03:30:00Z",
+        "name": "files/own-old"
+      },
+      "relay": {
+        "gemini": {
+          "fileUri": "files/relay-1",
+          "expirationTime": "2099-01-01T00:00:00Z",
+          "name": "files/relay-1"
         }
       }
     }

@@ -690,7 +690,7 @@ export class AnthropicRenderer extends BaseRenderer {
 
     try {
       const blob = await env.vfs.readBlob(env.principal, mediaObj.path);
-      const mimeType = mediaObj.mimeType || blob.type;
+      const mimeType = mediaObj.mimeType || blob.type || 'application/octet-stream';
 
       // 器は種別ごとに違う。text/* は base64 の document として受け取ってもらえない
       // （`source.type` が `'text'`）ので、そこだけ生の本文を渡す。

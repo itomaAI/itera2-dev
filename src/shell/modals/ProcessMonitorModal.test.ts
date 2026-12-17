@@ -3,8 +3,14 @@
  * src/shell/modals/ProcessMonitorModal.test.ts
  * プロセスモニタの行に、そのプロセスの持ち主（仕えるエンジン）が出る（T-0916）。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProcessMonitorModal, ownerBadgeHTML } from './ProcessMonitorModal';
+import { i18n } from '../../i18n/i18n';
+
+// 全体の辞書の初期値は配布物ごとに違う（ミャク楽は ja）。ここでは英語に揃えて見る
+beforeEach(() => {
+  i18n.set('en', {});
+});
 
 const badge = (html: string) => {
   const div = document.createElement('div');
@@ -53,7 +59,7 @@ describe('ProcessMonitorModal: 行ごとに持ち主を出す', () => {
     const m = new ProcessMonitorModal(pm as any, registry as any, config as any);
     m.open();
     const owners = Object.fromEntries(
-      [...document.querySelectorAll<HTMLElement>('[data-pid]')].map((row) => [
+      Array.from(document.querySelectorAll<HTMLElement>('[data-pid]')).map((row) => [
         row.dataset.pid,
         row.querySelector<HTMLElement>('[data-owner]')!.dataset.owner,
       ]),
@@ -111,7 +117,7 @@ describe('ProcessMonitorModal: 名前とアイコンは登録簿から（#237 �
     const m = new ProcessMonitorModal(pm as any, registry as any, config as any);
     m.open();
     const shown = Object.fromEntries(
-      [...document.querySelectorAll<HTMLElement>('[data-pid]')].map((row) => [
+      Array.from(document.querySelectorAll<HTMLElement>('[data-pid]')).map((row) => [
         row.dataset.pid,
         [row.querySelector('.text-2xl')!.textContent, row.querySelector('.font-bold.text-sm')!.textContent],
       ]),

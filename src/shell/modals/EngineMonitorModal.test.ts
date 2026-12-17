@@ -3,9 +3,15 @@
  * src/shell/modals/EngineMonitorModal.test.ts
  * 動いているエンジンの一覧（T-0916）。描く関数と、窓が束の表を 1 秒ごとに読み直すこと。見るだけ（止める・畳むボタンは無い）。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EngineMonitorModal, engineRowHTML } from './EngineMonitorModal';
 import type { EngineOverview } from '../services/EngineManager';
+import { i18n } from '../../i18n/i18n';
+
+// 全体の辞書の初期値は配布物ごとに違う（ミャク楽は ja）。ここでは英語に揃えて見る
+beforeEach(() => {
+  i18n.set('en', {});
+});
 
 const base = (o: Partial<EngineOverview>): EngineOverview => ({
   id: 'root',
@@ -29,8 +35,11 @@ const dom = (html: string) => {
   return div;
 };
 const facts = (d: HTMLElement) =>
-  Object.fromEntries([...d.querySelectorAll<HTMLElement>('[data-fact]')].map((f) => [f.dataset.fact, f.textContent]));
-const states = (d: HTMLElement) => [...d.querySelectorAll<HTMLElement>('[data-state]')].map((s) => s.dataset.state);
+  Object.fromEntries(
+    Array.from(d.querySelectorAll<HTMLElement>('[data-fact]')).map((f) => [f.dataset.fact, f.textContent]),
+  );
+const states = (d: HTMLElement) =>
+  Array.from(d.querySelectorAll<HTMLElement>('[data-state]')).map((s) => s.dataset.state);
 
 describe('engineRowHTML', () => {
   it('ルート: 持ち主は無い。何も立っていなければ「待機」', () => {
@@ -93,7 +102,7 @@ describe('EngineMonitorModal', () => {
     m.linkTo(() => opened.push('processes'));
     m.bind({ overview: () => rows });
     m.open();
-    const ids = () => [...document.querySelectorAll<HTMLElement>('[data-engine]')].map((r) => r.dataset.engine);
+    const ids = () => Array.from(document.querySelectorAll<HTMLElement>('[data-engine]')).map((r) => r.dataset.engine);
     expect(ids()).toEqual(['root', 'eng-a']);
 
     rows = [rows[0]];

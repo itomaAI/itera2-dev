@@ -2,109 +2,241 @@
 @tailwind components;
 @tailwind utilities;
 
-body { 
-    height: 100vh; 
-    height: 100dvh; 
-    overflow: hidden; 
+body {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgb(var(--c-bg-hover)); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-text-muted)); }
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--c-bg-hover));
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--c-text-muted));
+}
 
 .resizer {
-    width: 4px; background: rgb(var(--c-bg-panel)); cursor: col-resize; flex-shrink: 0; z-index: 50;
-    border-left: 1px solid rgb(var(--c-border-main)); transition: background 0.2s;
+  width: 4px;
+  background: rgb(var(--c-bg-panel));
+  cursor: col-resize;
+  flex-shrink: 0;
+  z-index: 50;
+  border-left: 1px solid rgb(var(--c-border-main));
+  transition: background 0.2s;
 }
 
-.resizer:hover, .resizer.resizing { background: rgb(var(--c-accent-primary)); }
+.resizer:hover,
+.resizer.resizing {
+  background: rgb(var(--c-accent-primary));
+}
 
 /* 横長のつまみ（上下に動かす）。チャットの入力欄の高さ（T-0884） */
 .resizer-h {
-    height: 4px; background: rgb(var(--c-bg-panel)); cursor: row-resize; flex-shrink: 0;
-    border-top: 1px solid rgb(var(--c-border-main)); transition: background 0.2s;
+  height: 4px;
+  background: rgb(var(--c-bg-panel));
+  cursor: row-resize;
+  flex-shrink: 0;
+  border-top: 1px solid rgb(var(--c-border-main));
+  transition: background 0.2s;
 }
-.resizer-h:hover, .resizer-h.resizing { background: rgb(var(--c-accent-primary)); }
+.resizer-h:hover,
+.resizer-h.resizing {
+  background: rgb(var(--c-accent-primary));
+}
 /* つまみはポインタを捕まえてドラッグする（shell/core/dragResize.ts）。タッチのドラッグをスクロールに取られないように */
-.resizer, .resizer-h { touch-action: none; }
+.resizer,
+.resizer-h {
+  touch-action: none;
+}
 
 /* --- パネルの開閉・幅・チャット全画面（PC のみ。スマホの引き出しには効かない） --- */
 @media (min-width: 768px) {
-    #sidebar { width: var(--explorer-w, 260px); }
-    #chat-panel { width: var(--chat-w, 400px); }
-    .panel-collapsed { display: none !important; }
-    /* 入力欄の高さ。つまみが変数に書く。下限（1 行）と上限はここだけで決める（JS は丸めない）。変数が無ければ rows の高さ */
-    #chat-input { height: var(--chat-input-h, auto); min-height: 72px; max-height: 60vh; }
-    #chat-panel.chat-full {
-        position: absolute; top: 0; bottom: 0; right: 0; left: var(--chat-full-left, 0px);
-        width: auto; z-index: 45; border-left: 0;
-    }
-    /* 中央の段は「器の左右余白」で作る。
+  #sidebar {
+    width: var(--explorer-w, 260px);
+  }
+  #chat-panel {
+    width: var(--chat-w, 400px);
+  }
+  .panel-collapsed {
+    display: none !important;
+  }
+  /* 入力欄の高さ。つまみが変数に書く。下限（1 行）と上限はここだけで決める（JS は丸めない）。変数が無ければ rows の高さ */
+  #chat-input {
+    height: var(--chat-input-h, auto);
+    min-height: 72px;
+    max-height: 60vh;
+  }
+  #chat-panel.chat-full {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    left: var(--chat-full-left, 0px);
+    width: auto;
+    z-index: 45;
+    border-left: 0;
+  }
+  /* 中央の段は「器の左右余白」で作る。
        子に max-width と margin:auto を与えると、役割ごとの余白
        （USER の ml-4 ／ ITERA の mr-4 ／ MODEL・SYSTEM の mx-8）まで打ち消してしまい、
        幅の上下関係が USER = ITERA = MODEL > SYSTEM に化ける（T-0293）。
        余白の下限は通常時の padding（履歴 p-4 ／ 入力欄の器 md:p-2）に合わせてある。 */
-    #chat-panel.chat-full #chat-history {
-        padding-left: max(1rem, calc((100% - 900px) / 2));
-        padding-right: max(1rem, calc((100% - 900px) / 2));
-    }
-    #chat-panel.chat-full #chat-composer {
-        padding-left: max(0.5rem, calc((100% - 900px) / 2));
-        padding-right: max(0.5rem, calc((100% - 900px) / 2));
-    }
+  #chat-panel.chat-full #chat-history {
+    padding-left: max(1rem, calc((100% - 900px) / 2));
+    padding-right: max(1rem, calc((100% - 900px) / 2));
+  }
+  #chat-panel.chat-full #chat-composer {
+    padding-left: max(0.5rem, calc((100% - 900px) / 2));
+    padding-right: max(0.5rem, calc((100% - 900px) / 2));
+  }
 }
 
 /* --- 集中モード（T-0641）。上の帯・エクスプローラ・中央の道具帯を隠し、主画面をアプリだけにする。
    チャットは右から重なる引き出し（#chat-panel に .focus-chat-open）。PC のみ。スマホはもともと引き出し。
    #chat-panel は開閉の .panel-collapsed を持っていても出す（引き出しの開閉は focus-chat-open だけで決まる） --- */
 @media (min-width: 768px) {
-    body.focus-mode #shell-header,
-    body.focus-mode #center-toolbar,
-    body.focus-mode #sidebar,
-    body.focus-mode #explorer-resizer,
-    body.focus-mode #chat-resizer { display: none !important; }
-    body.focus-mode #chat-panel {
-        display: flex !important;
-        position: absolute; top: 0; bottom: 0; right: 0; width: var(--chat-w, 400px);
-        z-index: 45; transform: translateX(100%); transition: transform 0.2s ease;
-        box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
-    }
-    body.focus-mode #chat-panel.focus-chat-open { transform: none; }
-    body.focus-mode #focus-controls { display: flex; }
-    body.focus-mode #btn-chat-fullscreen { display: none; } /* 引き出しの中では全画面に行かない */
+  body.focus-mode #shell-header,
+  body.focus-mode #center-toolbar,
+  body.focus-mode #sidebar,
+  body.focus-mode #explorer-resizer,
+  body.focus-mode #chat-resizer {
+    display: none !important;
+  }
+  body.focus-mode #chat-panel {
+    display: flex !important;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: var(--chat-w, 400px);
+    z-index: 45;
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
+  }
+  body.focus-mode #chat-panel.focus-chat-open {
+    transform: none;
+  }
+  body.focus-mode #focus-controls {
+    display: flex;
+  }
+  body.focus-mode #btn-chat-fullscreen {
+    display: none;
+  } /* 引き出しの中では全画面に行かない */
 }
 
 .loader {
-    border: 3px solid rgb(var(--c-bg-card)); border-top: 3px solid rgb(var(--c-accent-primary)); border-radius: 50%;
-    width: 24px; height: 24px; animation: spin 1s linear infinite;
+  border: 3px solid rgb(var(--c-bg-card));
+  border-top: 3px solid rgb(var(--c-accent-primary));
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  animation: spin 1s linear infinite;
 }
 
-.hide-scrollbar::-webkit-scrollbar { display: none; }
-.hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+@keyframes spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
 
 /* Itera Animations */
-@keyframes iteraFadeIn { from { opacity: 0; } to { opacity: 1; } }
-.itera-animate-fade { animation: iteraFadeIn 0.2s ease-out forwards; }
-
-html[data-animations="false"] *, html[data-animations="false"] *::before, html[data-animations="false"] *::after {
-    animation-duration: 0.001ms !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
+@keyframes iteraFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.itera-animate-fade {
+  animation: iteraFadeIn 0.2s ease-out forwards;
 }
 
-.pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+html[data-animations='false'] *,
+html[data-animations='false'] *::before,
+html[data-animations='false'] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
 
-.hljs { color: rgb(var(--c-text-main)); background: transparent; }
-.hljs-keyword, .hljs-selector-tag, .hljs-addition { color: rgb(var(--c-accent-primary)); }
-.hljs-string, .hljs-meta .hljs-meta-string, .hljs-doctag, .hljs-regexp { color: rgb(var(--c-accent-success)); }
-.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class { color: rgb(var(--c-accent-warning)); font-weight: bold; }
-.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-class .hljs-title, .hljs-type { color: rgb(var(--c-text-system)); }
-.hljs-symbol, .hljs-bullet, .hljs-subst, .hljs-meta, .hljs-meta .hljs-keyword, .hljs-selector-attr, .hljs-selector-pseudo, .hljs-link { color: rgb(var(--c-text-system)); }
-.hljs-built_in, .hljs-deletion { color: rgb(var(--c-accent-error)); }
-.hljs-comment, .hljs-quote { color: rgb(var(--c-text-muted)); font-style: italic; }
-.hljs-number, .hljs-literal { color: rgb(var(--c-accent-warning)); }
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.hljs {
+  color: rgb(var(--c-text-main));
+  background: transparent;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-addition {
+  color: rgb(var(--c-accent-primary));
+}
+.hljs-string,
+.hljs-meta .hljs-meta-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: rgb(var(--c-accent-success));
+}
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: rgb(var(--c-accent-warning));
+  font-weight: bold;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-class .hljs-title,
+.hljs-type {
+  color: rgb(var(--c-text-system));
+}
+.hljs-symbol,
+.hljs-bullet,
+.hljs-subst,
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-selector-attr,
+.hljs-selector-pseudo,
+.hljs-link {
+  color: rgb(var(--c-text-system));
+}
+.hljs-built_in,
+.hljs-deletion {
+  color: rgb(var(--c-accent-error));
+}
+.hljs-comment,
+.hljs-quote {
+  color: rgb(var(--c-text-muted));
+  font-style: italic;
+}
+.hljs-number,
+.hljs-literal {
+  color: rgb(var(--c-accent-warning));
+}
 
 /* ------------------------------------------------------------------
    チャットの文字寸法。外観設定から制御する。
@@ -117,41 +249,41 @@ html[data-animations="false"] *, html[data-animations="false"] *::before, html[d
    小さくなる、など）。枠の外＝chrome やラベルは rem のままでよい。
    ------------------------------------------------------------------ */
 .chat-body {
-    font-size: var(--size-chat-body, 0.875rem);
+  font-size: var(--size-chat-body, 0.875rem);
 }
 
 .chat-system-message {
-    font-family: var(--font-system-output, var(--font-mono));
-    font-size: var(--size-system-output, 0.75rem);
+  font-family: var(--font-system-output, var(--font-mono));
+  font-size: var(--size-system-output, 0.75rem);
 }
 
 :root {
-    /* Inter は同梱していないため既定にしない。宣言だけして読み込まないと、
+  /* Inter は同梱していないため既定にしない。宣言だけして読み込まないと、
        Inter が入っている端末とそうでない端末で字面が変わる。 */
-    --font-sans: system-ui;
-    --font-mono: monospace;
+  --font-sans: system-ui;
+  --font-mono: monospace;
 
-    --size-chat-body: 0.875rem;
-    --font-system-output: var(--font-mono);
-    --size-system-output: 0.75rem;
+  --size-chat-body: 0.875rem;
+  --font-system-output: var(--font-mono);
+  --size-system-output: 0.75rem;
 
-    --c-bg-app: 17 24 39;
-    --c-bg-panel: 31 41 55;
-    --c-bg-card: 55 65 81;
-    --c-bg-hover: 75 85 99;
-    --c-bg-overlay: 0 0 0;
-    --c-border-main: 55 65 81;
-    --c-border-highlight: 59 130 246;
-    --c-text-main: 243 244 246;
-    --c-text-muted: 156 163 175;
-    --c-text-inverted: 17 24 39;
-    --c-text-system: 96 165 250;
-    --c-text-tag-attr: 156 163 175;
-    --c-text-tag-content: 209 213 219;
-    --c-accent-primary: 37 99 235;
-    --c-accent-success: 5 150 105;
-    --c-accent-warning: 217 119 6;
-    --c-accent-error: 220 38 38;
-    /* 成果物枠（Iteraの発話）のアクセント。テーマ未読込時の既定値 */
-    --c-accent-speech: 5 150 105;
+  --c-bg-app: 17 24 39;
+  --c-bg-panel: 31 41 55;
+  --c-bg-card: 55 65 81;
+  --c-bg-hover: 75 85 99;
+  --c-bg-overlay: 0 0 0;
+  --c-border-main: 55 65 81;
+  --c-border-highlight: 59 130 246;
+  --c-text-main: 243 244 246;
+  --c-text-muted: 156 163 175;
+  --c-text-inverted: 17 24 39;
+  --c-text-system: 96 165 250;
+  --c-text-tag-attr: 156 163 175;
+  --c-text-tag-content: 209 213 219;
+  --c-accent-primary: 37 99 235;
+  --c-accent-success: 5 150 105;
+  --c-accent-warning: 217 119 6;
+  --c-accent-error: 220 38 38;
+  /* 成果物枠（Iteraの発話）のアクセント。テーマ未読込時の既定値 */
+  --c-accent-speech: 5 150 105;
 }
