@@ -190,6 +190,17 @@ The OS does not know your app. It only announces that its own state changed; whe
 
 These events go to every running app and daemon. Apps that ignore them keep working as before (the new values apply when they are reopened).
 
+### Changing a JSON file (`App.FS.updateJson`)
+
+To read a JSON file, change it and write it back, use `App.FS.updateJson(path, (value) => newValue, defaultValue)` (the JSON form of `MetaOS.fs.update`):
+
+*   It starts from `defaultValue` only when the file does not exist, and then creates it.
+*   When the file could not be read (its contents are not on this device and could not be fetched, or it is not valid JSON) it throws and writes nothing.
+*   When something else (the AI, another app, a sync provider) wrote the file in between, it reads again and calls your function again.
+*   Return `null` from the function to leave the file alone. The result is `{ value, version, written }`.
+
+`App.FS.readJson(path, defaultValue)` returns the default on any failure. A `readJson` → change → `writeJson` pair therefore replaces a file it could not read with the default plus your change; use it for display, not for writing back.
+
 ### Device-local state (`App.Local` / `MetaOS.storage.local`)
 
 An app's state has three homes. Pick by *who should see it*:
