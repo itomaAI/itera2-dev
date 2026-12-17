@@ -448,6 +448,7 @@ describe('calendar.html — the page reports a failed write and keeps the form',
       'cancelEventForm',
       'render',
       'openDayModal',
+      'LOCALE',
       `${head}\n${src}\nreturn saveEventForm;`,
     )(
       (id: string) => ({ value: values[id.replace('edit-event-', '')] }),
@@ -460,6 +461,7 @@ describe('calendar.html — the page reports a failed write and keeps the form',
       () => void calls.push('cancelEventForm'),
       async () => void calls.push('render'),
       () => void calls.push('openDayModal'),
+      'en-US',
     );
     return { saveEventForm, calls, notes };
   }
