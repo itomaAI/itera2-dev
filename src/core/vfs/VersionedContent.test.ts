@@ -606,7 +606,7 @@ describe('VfsFsck と版付きの鍵', () => {
     expect(rescued?.contentRef?.key).toBe('ghost@1');
   });
 
-  it('実体の欠けを補うときも id@版 の鍵に書く', async () => {
+  it('実体の欠けは stub に戻す（空のファイルを作らない。T-1432）', async () => {
     const opfs = installOpfs();
     const store = new ContentStore({ retryDelaysMs: [] });
     const nodeStore = new MemoryNodeStore();
@@ -614,7 +614,10 @@ describe('VfsFsck と版付きの鍵', () => {
     nodeStore.rebuildIndex();
     const report = await new VfsFsck(nodeStore as any, store).runRepair();
     expect(report.missingContentsFixed).toBe(1);
-    expect(nodeStore.getNode('n1')!.contentRef!.key).toBe('n1@5');
-    expect(opfs.files.has('n1@5')).toBe(true);
+    const node = nodeStore.getNode('n1')!;
+    expect(node.contentRef).toBeUndefined();
+    expect(node.meta.syncState).toBe('stub');
+    expect(node.meta.version).toBe(5);
+    expect([...opfs.files.keys()]).toEqual([]);
   });
 });
