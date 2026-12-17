@@ -285,7 +285,7 @@ export class CopyOp extends BaseOperation<{ srcPath: string; destPath: string; o
     const normDest = this.ctx.pathResolver.normalizePath(args.destPath);
     return this.retryWithContent(
       () => this.copyOnce(principal, args),
-      () => this.ctx.vfs._hydrateIfNeeded(principal, normSrc, normDest, { verify: true }),
+      () => this.ctx.vfs._hydrateIfNeeded(principal, normSrc, normDest),
     );
   }
 
