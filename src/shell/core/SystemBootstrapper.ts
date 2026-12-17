@@ -71,6 +71,7 @@ import { StorageLossGuard } from '../../core/sys/StorageLossGuard';
 import { instanceGuard } from '../../core/sys/InstanceGuard';
 import { LocalReset } from '../../core/sys/LocalReset';
 import { VfsFsck } from '../../core/vfs/VfsFsck';
+import { reconcileMissingContents } from '../../core/vfs/stubNode';
 import { LocaleService } from '../services/LocaleService';
 import { t } from '../../i18n/i18n';
 import { i18n } from '../../i18n/i18n';
@@ -116,6 +117,18 @@ export class SystemBootstrapper {
     const vfs = new VfsService(nodeStore, contentStore, pathResolver, eventBus);
 
     await nodeStore.loadAll();
+
+    // 記録を実物に合わせる（T-1432）: 「中身は手元に在る」と言うのに鍵が無いノードを stub にする。
+    // ここで直しておくと、一覧・同期・パスを変える操作の前の実体化が、最初から事実を見る。
+    // 失敗しても起動は止めない（読みの口が、読まれたときに 1 件ずつ直す）。
+    try {
+      const { stubs } = await reconcileMissingContents(nodeStore, contentStore);
+      if (stubs.length > 0) {
+        console.warn(`[SystemBootstrapper] ${stubs.length} file(s) had no contents on this device. Marked as stubs.`);
+      }
+    } catch (e) {
+      console.warn('[SystemBootstrapper] Could not check the contents against the index:', e);
+    }
 
     // 起動失敗画面で「修復して起動」が押されていれば、配信の書き直しより前にメタデータと実体の食い違いを直す（T-0381）。
     if (LocalReset.consumeRepairRequest()) {

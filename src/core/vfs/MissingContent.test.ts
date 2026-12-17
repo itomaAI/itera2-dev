@@ -10,12 +10,14 @@
  *   追記・複写（錠の中で中身を開く操作）                   … 錠を出て同じ口を通し、やり直す
  *   取り寄せられない                                       … ESTUB。なぜ取れないかを文に書く。ノードは stub のまま（記録は正しい）
  *   fsck                                                   … 空のファイルを作らず、stub に戻す
+ *   起動時の突き合わせ（reconcileMissingContents）         … 鍵の無いノードをまとめて stub にする
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
 import { ContentStore } from './ContentStore';
 import { VfsService } from './VfsService';
 import { VfsFsck } from './VfsFsck';
+import { reconcileMissingContents } from './stubNode';
 import { PathResolver } from './PathResolver';
 import { VfsEventBus } from './VfsEventBus';
 import { ProviderManager } from './ProviderManager';
@@ -426,5 +428,68 @@ describe('fsck: 中身の無いノードは stub に戻す（空のファイル�
     // そこから先は stub の道: 読めば取り直す
     expect(await t.vfs.readFile(S, 'a.txt')).toBe('body');
     expect(await t.vfs.readFile(S, 'b.txt')).toBe('keep');
+  });
+});
+
+describe('起動時の突き合わせ: 鍵の無いノードをまとめて stub にする', () => {
+  it('鍵の無いノードだけを stub にする。在るものには触れない', async () => {
+    const t = setup({ remote: { 'a.txt': 'A', 'd/b.txt': 'B' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    await t.vfs.writeFile(S, 'd/b.txt', 'B', {});
+    await t.vfs.writeFile(S, 'd/c.txt', 'C', {});
+    const before = { a: t.nodeAt('a.txt'), b: t.nodeAt('d/b.txt'), c: JSON.stringify(t.nodeAt('d/c.txt')) };
+    t.loseContent('a.txt');
+    t.loseContent('d/b.txt');
+
+    const r = await reconcileMissingContents(t.nodeStore as any, t.contentStore);
+    expect(r.checked).toBe(3);
+    expect(r.stubs.map((n) => n.name).sort()).toEqual(['a.txt', 'b.txt']);
+
+    expect(t.nodeAt('a.txt').contentRef).toBeUndefined();
+    expect(t.nodeAt('a.txt').meta).toEqual({ ...before.a.meta, syncState: 'stub' });
+    expect(t.nodeAt('d/b.txt').meta).toEqual({ ...before.b.meta, syncState: 'stub' });
+    expect(JSON.stringify(t.nodeAt('d/c.txt'))).toBe(before.c);
+
+    // 2 度目は何もしない
+    expect((await reconcileMissingContents(t.nodeStore as any, t.contentStore)).stubs).toEqual([]);
+  });
+
+  it('一覧に無いだけでは決めない: その鍵を 1 つ見て、在れば直さない', async () => {
+    const t = setup();
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    const before = JSON.stringify(t.nodeAt('a.txt'));
+    // 一覧だけが欠けている（鍵そのものは在る）
+    const partial = { getAllKeys: async () => [], exists: (ref: any) => t.contentStore.exists(ref) };
+
+    const r = await reconcileMissingContents(t.nodeStore as any, partial as any);
+    expect(r.stubs).toEqual([]);
+    expect(JSON.stringify(t.nodeAt('a.txt'))).toBe(before);
+  });
+
+  it('一覧が取れなければ投げる。何も変えない', async () => {
+    const t = setup();
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    const before = JSON.stringify(t.nodeAt('a.txt'));
+    t.loseContent('a.txt');
+    const broken = {
+      getAllKeys: async () => {
+        throw new Error('OPFS List Keys Error: boom');
+      },
+      exists: async () => false,
+    };
+
+    await expect(reconcileMissingContents(t.nodeStore as any, broken as any)).rejects.toThrow('boom');
+    expect(JSON.stringify(t.nodeAt('a.txt'))).toBe(before);
+  });
+
+  it('突き合わせた後は、パスを変える操作の前の実体化が拾う（改名しても中身を取り直せる）', async () => {
+    const t = setup({ remote: { 'a.txt': 'A' } });
+    await t.vfs.writeFile(S, 'a.txt', 'A', {});
+    t.loseContent('a.txt');
+    await reconcileMissingContents(t.nodeStore as any, t.contentStore);
+
+    await t.vfs.rename(S, 'a.txt', 'b.txt', {});
+    expect(t.fetched).toEqual(['a.txt']);
+    expect(await t.vfs.readFile(S, 'b.txt')).toBe('A');
   });
 });
