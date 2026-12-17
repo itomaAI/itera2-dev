@@ -3,6 +3,7 @@ import { ConfigManager } from './ConfigManager';
 import { AppRegistry } from './AppRegistry';
 import { FileAssociationResolver } from './FileAssociationResolver';
 import { VfsEventBus } from '../vfs/VfsEventBus';
+import { isMountChangeOver } from '../vfs/ProviderManager';
 
 /**
  * 起動のときに読む層は、プロバイダが名乗ったら読み直す（T-1432）。
@@ -58,6 +59,43 @@ async function mountChanged(bus: VfsEventBus, mountPath: string) {
 }
 
 const underUser = (path: string) => path.startsWith('user/');
+
+/** マウント表の変更の知らせ（mountChanged が出す物と同じ形）。判定を直に試すために使う */
+const mountEvent = (mountPath: string) =>
+  ({
+    type: 'MUTATE',
+    nodeId: 'dummy_mount',
+    node: null,
+    path: mountPath,
+    changedProperties: ['isMountPoint'],
+    sourcePrincipal: { type: 'system', id: 'kernel' },
+    origin: 'kernel',
+  }) as any;
+
+// 判定そのものを直に試す（ミャク楽の試験を持ってきた・T-1439）。読み手は層の置き場（ディレクトリ）を渡す
+describe('isMountChangeOver', () => {
+  const PATHS = ['user/registry', 'system/registry'];
+
+  it('マウント表の変更で、パスのどれかがそのマウントの下に在るときだけ真（根・親・そのもの）', () => {
+    for (const [mount, over] of [
+      ['', true],
+      ['user', true],
+      ['user/registry', true],
+      ['system', true],
+      ['other', false],
+      ['use', false],
+      ['user/registry/apps.json', false],
+      ['user/data', false],
+    ] as Array<[string, boolean]>) {
+      expect(isMountChangeOver(mountEvent(mount), PATHS), `mount '${mount}'`).toBe(over);
+    }
+  });
+
+  it('マウント表の変更でない知らせ（ファイルが書かれた など）は偽', () => {
+    expect(isMountChangeOver({ path: 'user', changedProperties: ['content'] } as any, PATHS)).toBe(false);
+    expect(isMountChangeOver({ path: '', changedProperties: undefined } as any, PATHS)).toBe(false);
+  });
+});
 
 describe('ConfigManager: プロバイダが名乗ったら、その下の層を読み直す', () => {
   const files = () => ({
