@@ -88,6 +88,9 @@ class MemoryContentStore {
   async delete(ref: { key: string }) {
     this.blobs.delete(ref.key);
   }
+  async exists(ref: { key: string }) {
+    return this.blobs.has(ref.key);
+  }
 }
 
 let ns: MemoryNodeStore;

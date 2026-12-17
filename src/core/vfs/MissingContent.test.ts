@@ -10,7 +10,9 @@
  *   追記・複写（錠の中で中身を開く操作）                   … 錠を出て同じ口を通し、やり直す
  *   取り寄せられない                                       … ESTUB。なぜ取れないかを文に書く。ノードは stub のまま（記録は正しい）
  *   fsck                                                   … 空のファイルを作らず、stub に戻す
- *   起動時の突き合わせ（reconcileMissingContents）         … 鍵の無いノードをまとめて stub にする
+ *   まとめての突き合わせ（reconcileMissingContents・fsck） … 鍵の無いノードをまとめて stub にする
+ *   パスを変える操作（改名・移動・ゴミ箱・復元・複写）     … 動かす前に鍵を見て、無ければ取り直す
+ *   1 件見つけたら                                         … 残りを背後で見る（起動のたびには突き合わせない）
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -431,7 +433,7 @@ describe('fsck: 中身の無いノードは stub に戻す（空のファイル�
   });
 });
 
-describe('起動時の突き合わせ: 鍵の無いノードをまとめて stub にする', () => {
+describe('まとめての突き合わせ（fsck が使う）: 鍵の無いノードをまとめて stub にする', () => {
   it('鍵の無いノードだけを stub にする。在るものには触れない', async () => {
     const t = setup({ remote: { 'a.txt': 'A', 'd/b.txt': 'B' } });
     await t.vfs.writeFile(S, 'a.txt', 'A', {});
