@@ -124,12 +124,4 @@ describe('VfsLockManager', () => {
     expect(normalize('data\\x.txt')).toBe('data/x.txt');
     expect(normalize('/data/x.txt/')).toBe('/data/x.txt');
   });
-
-  // TODO: `_normalize('')` (the VFS root) does not "absorb" other paths as an
-  // ancestor, because `''.startsWith(other + '/')` is never true for a
-  // non-empty `other`, and `path.startsWith('' + '/')` is also never true.
-  // This means acquire('') does NOT block/get-blocked-by unrelated paths via
-  // the ancestor/descendant prefix check the way a normal directory would.
-  // This is pre-existing behavior and intentionally left unchanged by this
-  // task; recorded here for future reference.
 });
