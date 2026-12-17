@@ -172,6 +172,36 @@ describe('台帳の行: 既存の欄と値（金型）', () => {
   });
 });
 
+/** 中継（運営の鍵）を通す組。鍵は空で、認証ヘッダは取り方で渡す */
+const relay = { baseUrl: 'https://relay.example/llm', getAuthHeaders: async () => ({ Authorization: 'Bearer T' }) };
+const viaRelay = {
+  gemini: () => new GeminiAdapter('', 'gemini-test', {}, logger, relay),
+  anthropic: () => new AnthropicAdapter('', 'claude-test', {}, logger, relay),
+  openai: () => new OpenAIAdapter('', 'gpt-test', '', {}, logger, relay),
+};
+
+describe('台帳の行: 中継を通しても同じ行', () => {
+  it('3 社とも、利用者の鍵で直接呼んだときと同じ行', async () => {
+    respondWith(GEMINI_STREAM);
+    await generate(gemini(), GEMINI_BODY);
+    respondWith(ANTHROPIC_STREAM);
+    await generate(anthropic(), ANTHROPIC_BODY);
+    respondWith(OPENAI_STREAM);
+    await generate(openai(), OPENAI_BODY);
+    const direct = rows.map(existingFields);
+    rows = [];
+
+    respondWith(GEMINI_STREAM);
+    await generate(viaRelay.gemini(), GEMINI_BODY);
+    respondWith(ANTHROPIC_STREAM);
+    await generate(viaRelay.anthropic(), ANTHROPIC_BODY);
+    respondWith(OPENAI_STREAM);
+    await generate(viaRelay.openai(), OPENAI_BODY);
+    expect(rows.map(existingFields)).toEqual(direct);
+    expect(direct).toHaveLength(3);
+  });
+});
+
 describe('台帳の行: 書かないとき', () => {
   it('Gemini: usageMetadata が来なければ書かない', async () => {
     respondWith(data({ candidates: [{ content: { parts: [{ text: 'x' }] } }] }));
