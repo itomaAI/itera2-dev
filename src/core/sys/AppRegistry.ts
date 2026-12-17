@@ -9,6 +9,7 @@ import { isMountChangeOver } from '../vfs/ProviderManager';
 import { SYSTEM_PRINCIPAL } from '../vfs/types';
 import { REGISTRY_LAYERS } from '../../config/config_layers';
 import { overlayEntry, diffEntry, isEmptyDiff } from './registryMerge';
+import { readForRewrite } from './readForRewrite';
 
 /** ゲストの口から書ける登録簿。adapters.json は含めない（層そのものを認めていない）。 */
 export type WritableRegistryKind = 'apps' | 'services';
@@ -171,20 +172,9 @@ export class AppRegistry {
     }
 
     let current: any[] = [];
-    if (this.vfs.exists(SYSTEM_PRINCIPAL, path)) {
-      let content: string;
-      try {
-        content = await this.vfs.readFile(SYSTEM_PRINCIPAL, path);
-      } catch (e) {
-        // 読めなかった（「無い」ではない）: 書かない。もとの失敗の理由と符号（ESTUB など）は落とさない
-        const cause = e instanceof Error ? e.message : String(e);
-        const err = new Error(
-          `Registry ${JSON.stringify(kind)} was not updated: ${path} could not be read, so nothing was written. ${cause}`,
-        );
-        const code = (e as { code?: unknown } | null)?.code;
-        if (typeof code === 'string') (err as Error & { code?: string }).code = code;
-        throw err;
-      }
+    // 読めなかった（「無い」ではない）ら、ここで投げて書かない（readForRewrite）
+    const content = await readForRewrite(this.vfs, path, `Registry ${JSON.stringify(kind)} was not updated`);
+    if (content !== null) {
       try {
         const parsed = JSON.parse(content);
         if (Array.isArray(parsed)) current = parsed.filter((e) => e && e.id);

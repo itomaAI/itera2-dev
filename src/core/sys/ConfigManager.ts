@@ -6,6 +6,7 @@
 import type { VfsService } from '../vfs/VfsService';
 import type { VfsEventBus } from '../vfs/VfsEventBus';
 import { isMountChangeOver } from '../vfs/ProviderManager';
+import { readForRewrite } from './readForRewrite';
 import { SYSTEM_PRINCIPAL } from '../vfs/types';
 import { CONFIG_LAYERS } from '../../config/config_layers';
 import { DEFAULT_LOCALE } from '../../config/config_layers';
@@ -149,6 +150,8 @@ export class ConfigManager {
   private readonly loaded = new Set<string>();
   /** 読んでいる途中の分類。同時に来た `ensure` を 1 回の読み込みにまとめる */
   private readonly loading = new Map<string, Promise<unknown>>();
+  /** 分類ごとの、流れている `update` の最後の 1 つ。同じ分類の update は、前のが終わってから流す */
+  private readonly updating = new Map<string, Promise<void>>();
 
   constructor(vfs: VfsService, eventBus: VfsEventBus, layers: readonly string[] = CONFIG_LAYERS) {
     this.vfs = vfs;
@@ -326,24 +329,50 @@ export class ConfigManager {
   }
 
   /**
-   * 設定を更新し、VFSに書き込む
+   * 設定を更新し、VFSに書き込む。
+   *
+   * 書く前に書き先の層（最後の層）を読み直し、**読んだ値に**更新を重ねる（T-1432）。控えには重ねない:
+   * 控えは最後に読めたときの写しで、書き先の層を読めなかった起動（層は同期の下に在りうる。中身が手元に無く、
+   * 担当のプロバイダがまだ居ない）では、その層の値を持っていない。そこへ重ねて書くと、層に在った設定を消す。
+   * 書き先の層が在るのに読めなかったら、何も書かずに失敗を返す（控えも変えない）。
+   *
+   * 同じ分類への update は 1 つずつ流す（読んでから書くまでの間に別の update が同じ層を読むと、先の更新が消える）。
    */
   async update(category: keyof OsConfig, updates: any): Promise<void> {
-    // まだ読んでいない分類なら、先に層から読む。読まずに重ねると、ファイルにある既存のキーを
-    // 差分から落として消してしまう（T-0553。起動直後の oauth が認証情報をそうしうる）
-    await this.ensure(String(category));
-    // ディープマージを使用して安全に更新
-    const previous = this.cache[category];
-    const newCategoryData = this._deepMerge(previous || {}, updates);
-    const changed = !this._isEqual(previous, newCategoryData);
-    this.cache[category] = newCategoryData;
+    const name = String(category);
+    const previous = this.updating.get(name) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => this._updateNow(name, updates));
+    this.updating.set(name, run);
+    try {
+      await run;
+    } finally {
+      if (this.updating.get(name) === run) this.updating.delete(name);
+    }
+  }
+
+  private async _updateNow(category: string, updates: any): Promise<void> {
+    // 分類の名前の検査。まだ読んでいない分類は、ここで読む（下の「値が変わったか」を比べる元になる）
+    await this.ensure(category);
 
     // 書き先は最後の層。書くのは**その下までを重ねた値との差分だけ**。
-    const filename = `${String(category)}.json`;
+    const filename = `${category}.json`;
     const writeDir = this.configDirs[this.configDirs.length - 1];
     const path = `${writeDir}/${filename}`;
-    const below = await this._mergeLayers(String(category), filename, this.configDirs.length - 1);
-    const toWrite = this._deepDiff(below, newCategoryData);
+    const below = await this._mergeLayers(category, filename, this.configDirs.length - 1);
+
+    // 書き先の層を読み直す。無い → 下の層までの値から始める／在るのに読めない → ここで投げる（何も書かない）／
+    // 中身が壊れている → 読み込みのときと同じく飛ばす（この書き込みで作り直される）
+    const content = await readForRewrite(this.vfs, path, `Config ${JSON.stringify(category)} was not saved`);
+    let current = below;
+    if (content !== null) {
+      try {
+        current = this._deepMerge(below, JSON.parse(content));
+      } catch (e) {
+        console.warn(`[ConfigManager] ${path} is not valid JSON. Rewriting it.`, e);
+      }
+    }
+    const next = this._deepMerge(current, updates);
+    const toWrite = this._deepDiff(below, next);
     try {
       await this.vfs.writeFile(SYSTEM_PRINCIPAL, path, JSON.stringify(toWrite, null, 2), {
         overwrite: true,
@@ -354,9 +383,12 @@ export class ConfigManager {
       throw e;
     }
 
-    // 値を変えた者が知らせる。この書き込みで飛ぶ VFS イベントは、
+    // 書けてから控えを替える。値を変えた者が知らせる。この書き込みで飛ぶ VFS イベントは、
     // そのときすでにキャッシュが新しいので「変わらなかった」と判定されて黙る（T-0304）。
-    if (changed) this._notify(new Set([String(category)]));
+    const before = this.cache[category];
+    this.cache[category] = next;
+    this.loaded.add(category);
+    if (!this._isEqual(before, next)) this._notify(new Set([category]));
   }
 
   /**
