@@ -15,6 +15,32 @@ import type { VfsNode } from './types';
 export const LOAD_PAGE_SIZE = 5000;
 
 /**
+ * 1 つの取引にまとめる確定の上限（ノードの数。puts と deletes の合計）（T-1441）。
+ *
+ * 取引が飛んでいる間に来た確定は、次の取引 1 つにまとめる（`NodeStore.commitTransaction`）。束が大きいと、
+ * その取引の確定と、終わった後のメモリの更新の間、ホストが止まる（2026-12-18 の測り: 500 件の束では止まらず、
+ * 2,000 件の束では 148 ms 止まった）。上限を超える分は次の束へ（順は保つ）。上限より大きい 1 件は、それだけで 1 つの取引。
+ */
+export const GROUP_COMMIT_MAX_NODES = 500;
+
+/** ストアに書く仕事の列の 1 件（T-1441）。確定は束にまとめてよい。仕切りは、自分だけで 1 つの取引 */
+type CommitJob = {
+  kind: 'commit';
+  puts: VfsNode[];
+  deletes: string[];
+  resolve: () => void;
+  reject: (err: unknown) => void;
+};
+type BarrierJob = {
+  kind: 'barrier';
+  run: () => Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+};
+type WriteJob = CommitJob | BarrierJob;
+type CommitResult = { ok: true } | { ok: false; error: unknown };
+
+/**
  * 主キーの順に `pageSize` 件ずつ読み、全部をつないで返す。1 つの読み取りトランザクションの中で読むので、
  * 読んでいる間に書き込みが割り込んでも、どの時点かの一貫した写しになる。
  */
@@ -79,8 +105,24 @@ export class NodeStore {
   // OS全体の合計ファイルサイズ (O(1)トラッキング用)
   private totalSize: number = 0;
 
+  /** 開けた DB（開くまでは null）。開いていれば、確定はその場で取引を開ける */
+  private db: IDBDatabase | null = null;
+
+  /**
+   * ストアに書く仕事の列（T-1441）。確定（commitTransaction）と仕切り（clearAll・importIndex）が、頼まれた順に並ぶ。
+   * 流れているのはいつも 1 つ（取引 1 つ・束のやり直し・仕切り）で、その間に来た仕事はここで待つ。
+   */
+  private writeQueue: WriteJob[] = [];
+  private draining = false;
+
   constructor() {
     this.dbPromise = this._initDB();
+    this.dbPromise.then(
+      (db) => {
+        this.db = db;
+      },
+      () => undefined, // 開けなかったことは、使う側（loadAll・確定）がそれぞれ受け取る
+    );
   }
 
   private _initDB(): Promise<IDBDatabase> {
@@ -249,65 +291,211 @@ export class NodeStore {
   }
 
   /**
-   * 複数の追加・更新と削除を、単一のIndexedDBトランザクションでアトミックに実行する
-   * トランザクションが成功した場合のみ、メモリ上のマップとインデックスを更新する。
+   * 複数の追加・更新と削除を、アトミックに確定する。DB に確定してから、メモリ上のマップとインデックスを更新する。
+   *
+   * 確定をまとめる（T-1441）: 取引が飛んでいないときは、その場で取引を 1 つ開く（今までと同じ）。飛んでいる間に
+   * 来た確定は列で待ち、飛んでいる取引が終わったら、溜まった分を次の取引 1 つにまとめる（上限
+   * GROUP_COMMIT_MAX_NODES）。束が成功したら、頼まれた順に、仕事ごとにメモリを更新して約束を果たす。
+   * 束が失敗したら、その束の仕事を頼まれた順に 1 件ずつ、自分だけの取引でやり直す（悪い 1 件だけが断られる）。
+   * 1 つの仕事の中が割れることは無い。メモリが DB を追い越すことも無い。
    */
-  async commitTransaction(puts: VfsNode[], deletes: string[]): Promise<void> {
-    const db = await this.dbPromise;
-
+  commitTransaction(puts: VfsNode[], deletes: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction([this.storeName], 'readwrite');
-      const store = transaction.objectStore(this.storeName);
+      this.writeQueue.push({ kind: 'commit', puts: [...puts], deletes: [...deletes], resolve, reject });
+      this._pump();
+    });
+  }
 
+  /**
+   * 列の仕切り（T-1441）。列に在る仕事と飛んでいる取引が全部終わってから `run` を走らせ、終わるまで後ろは待つ。
+   * 束には混ぜない。列が空なら、その場で（同期に）走り始める。
+   */
+  private _enqueueBarrier(run: () => Promise<void>): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.writeQueue.push({ kind: 'barrier', run, resolve, reject });
+      this._pump();
+    });
+  }
+
+  private _pump(): void {
+    if (this.draining) return;
+    this.draining = true;
+    this._drain()
+      .catch((err) => console.error('[NodeStore] Write queue stopped unexpectedly:', err))
+      .finally(() => {
+        this.draining = false;
+        if (this.writeQueue.length > 0) this._pump();
+      });
+  }
+
+  private async _drain(): Promise<void> {
+    while (this.writeQueue.length > 0) {
+      const head = this.writeQueue[0];
+      if (head.kind === 'barrier') {
+        this.writeQueue.shift();
+        try {
+          await head.run();
+          head.resolve();
+        } catch (err) {
+          head.reject(err);
+        }
+        continue;
+      }
+
+      const batch = this._takeBatch();
+      let db = this.db;
+      if (!db) {
+        try {
+          db = await this.dbPromise;
+          this.db = db;
+        } catch (err) {
+          for (const job of batch) job.reject(err);
+          continue;
+        }
+      }
+
+      const result = await this._runCommit(db, batch);
+      if (result.ok) {
+        this._settleCommitted(batch);
+        continue;
+      }
+      if (batch.length === 1) {
+        this._failCommit(batch[0], result.error);
+        continue;
+      }
+      // 束が失敗した: 頼まれた順に 1 件ずつ、自分だけの取引でやり直す（その間に来た確定は列で待つ）
+      for (const job of batch) {
+        const one = await this._runCommit(db, [job]);
+        if (one.ok) this._settleCommitted([job]);
+        else this._failCommit(job, one.error);
+      }
+    }
+  }
+
+  /** 列の頭から、続いている確定を上限まで取る（仕切りの手前で止まる）。少なくとも 1 件 */
+  private _takeBatch(): CommitJob[] {
+    const batch: CommitJob[] = [];
+    let nodes = 0;
+    while (this.writeQueue.length > 0) {
+      const next = this.writeQueue[0];
+      if (next.kind !== 'commit') break;
+      const size = next.puts.length + next.deletes.length;
+      if (batch.length > 0 && nodes + size > GROUP_COMMIT_MAX_NODES) break;
+      this.writeQueue.shift();
+      batch.push(next);
+      nodes += size;
+    }
+    return batch;
+  }
+
+  /**
+   * 仕事を 1 つの readwrite の取引で書く。完了で ok。要求の失敗（onerror）・中断（onabort。確定の時の容量の超過など）・
+   * 取引を開けない・put が同期に投げる（このときは取引を中断して、何も確定させない）は、どれも失敗。
+   */
+  private _runCommit(db: IDBDatabase, jobs: CommitJob[]): Promise<CommitResult> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, error });
+      };
+
+      let transaction: IDBTransaction;
+      try {
+        transaction = db.transaction([this.storeName], 'readwrite');
+      } catch (err) {
+        return fail(err);
+      }
       transaction.oncomplete = () => {
-        // DBへの書き込みが完全に成功した場合のみ、メモリとインデックスを更新する
-        for (const id of deletes) {
-          const existing = this.memoryMap.get(id);
-          if (existing) {
-            if (existing.kind === 'file' && existing.meta.syncState !== 'stub') {
-              this.totalSize -= existing.meta.size || 0;
-            }
-            this._removeFromIndex(existing);
-            this.memoryMap.delete(id);
-          }
-        }
-
-        for (const node of puts) {
-          const existing = this.memoryMap.get(node.id);
-          if (existing) {
-            if (existing.kind === 'file' && existing.meta.syncState !== 'stub') {
-              this.totalSize -= existing.meta.size || 0;
-            }
-            this._removeFromIndex(existing);
-          }
-
-          if (node.kind === 'file' && node.meta.syncState !== 'stub') {
-            this.totalSize += node.meta.size || 0;
-          }
-
-          this.memoryMap.set(node.id, node);
-          this._addToIndex(node);
-        }
-
-        resolve();
+        if (settled) return;
+        settled = true;
+        resolve({ ok: true });
       };
-
-      transaction.onerror = (e) => {
-        console.error('[NodeStore] Transaction failed:', (e.target as any).error);
-        reject((e.target as any).error);
-      };
+      transaction.onerror = (e) => fail((e.target as any)?.error ?? transaction.error);
+      transaction.onabort = () => fail(transaction.error ?? new Error('[NodeStore] Transaction aborted'));
 
       // IndexedDBのトランザクション内では同期的にリクエストを発行する必要がある
-      for (const id of deletes) {
-        store.delete(id);
-      }
-      for (const node of puts) {
-        store.put(node);
+      try {
+        const store = transaction.objectStore(this.storeName);
+        for (const job of jobs) {
+          for (const id of job.deletes) {
+            store.delete(id);
+          }
+          for (const node of job.puts) {
+            store.put(node);
+          }
+        }
+      } catch (err) {
+        try {
+          transaction.abort();
+        } catch {
+          /* 既に終わっている */
+        }
+        fail(err);
       }
     });
   }
 
+  /** 確定した仕事を、頼まれた順に、メモリへ入れてから果たす */
+  private _settleCommitted(jobs: CommitJob[]): void {
+    for (const job of jobs) {
+      try {
+        this._applyToMemory(job.puts, job.deletes);
+      } catch (err) {
+        console.error('[NodeStore] Failed to apply a committed transaction to memory:', err);
+        job.reject(err);
+        continue;
+      }
+      job.resolve();
+    }
+  }
+
+  private _failCommit(job: CommitJob, error: unknown): void {
+    console.error('[NodeStore] Transaction failed:', error);
+    job.reject(error);
+  }
+
+  /** DBへの書き込みが完全に成功した後にだけ呼ぶ。メモリとインデックスを更新する */
+  private _applyToMemory(puts: VfsNode[], deletes: string[]): void {
+    for (const id of deletes) {
+      const existing = this.memoryMap.get(id);
+      if (existing) {
+        if (existing.kind === 'file' && existing.meta.syncState !== 'stub') {
+          this.totalSize -= existing.meta.size || 0;
+        }
+        this._removeFromIndex(existing);
+        this.memoryMap.delete(id);
+      }
+    }
+
+    for (const node of puts) {
+      const existing = this.memoryMap.get(node.id);
+      if (existing) {
+        if (existing.kind === 'file' && existing.meta.syncState !== 'stub') {
+          this.totalSize -= existing.meta.size || 0;
+        }
+        this._removeFromIndex(existing);
+      }
+
+      if (node.kind === 'file' && node.meta.syncState !== 'stub') {
+        this.totalSize += node.meta.size || 0;
+      }
+
+      this.memoryMap.set(node.id, node);
+      this._addToIndex(node);
+    }
+  }
+
+  /**
+   * 全メタデータを消す。列の仕切り（T-1441）: 先に頼まれた確定が全部終わってから走り、終わるまで後の確定は待つ。
+   * メモリを空にするのは、仕切りの番が来て、自分の取引を開く時（DB より前に空にする点は前のまま）。
+   */
   async clearAll(): Promise<void> {
+    await this._enqueueBarrier(() => this._clearNow());
+  }
+
+  private async _clearNow(): Promise<void> {
     this.memoryMap.clear();
     this.childrenIndex.clear();
     await this._tx('readwrite', (store) => store.clear());
@@ -323,7 +511,8 @@ export class NodeStore {
   }
 
   /**
-   * JSON文字列からインデックス（メタデータ）をインポートし、DBを上書きする
+   * JSON文字列からインデックス（メタデータ）をインポートし、DBを上書きする。
+   * 列の仕切り（T-1441）: 消す取引と入れる取引を、先に頼まれた確定の後に続けて走らせ、その間に確定は割り込まない。
    */
   async importIndex(jsonStr: string): Promise<void> {
     try {
@@ -332,34 +521,38 @@ export class NodeStore {
         throw new Error('Invalid index format: expected an array of nodes.');
       }
 
-      // 既存のデータを全クリア
-      await this.clearAll();
+      await this._enqueueBarrier(async () => {
+        // 既存のデータを全クリア
+        await this._clearNow();
 
-      // トランザクションを使って安全かつ一気に挿入する
-      const db = await this.dbPromise;
-      await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([this.storeName], 'readwrite');
-        const store = transaction.objectStore(this.storeName);
+        // トランザクションを使って安全かつ一気に挿入する
+        const db = await this.dbPromise;
+        await new Promise<void>((resolve, reject) => {
+          const transaction = db.transaction([this.storeName], 'readwrite');
+          const store = transaction.objectStore(this.storeName);
 
-        transaction.oncomplete = () => {
-          // データベースへの挿入が成功したら、メモリ上のマップも更新する
+          transaction.oncomplete = () => {
+            // データベースへの挿入が成功したら、メモリ上のマップも更新する
+            for (const node of nodes) {
+              this.memoryMap.set(node.id, node);
+            }
+
+            // 一括インポート後にインデックスを再構築
+            this.rebuildIndex();
+
+            console.log(`[NodeStore] Successfully imported ${nodes.length} nodes from backup.`);
+            resolve();
+          };
+
+          transaction.onerror = (e) => reject((e.target as any).error);
+          // 中断だけで終わったとき（確定の時の容量の超過など）も断る。断らないと列が止まる
+          transaction.onabort = () => reject(transaction.error ?? new Error('[NodeStore] Import aborted'));
+
+          // すべてのノードをputする（一括コミットされる）
           for (const node of nodes) {
-            this.memoryMap.set(node.id, node);
+            store.put(node);
           }
-
-          // 一括インポート後にインデックスを再構築
-          this.rebuildIndex();
-
-          console.log(`[NodeStore] Successfully imported ${nodes.length} nodes from backup.`);
-          resolve();
-        };
-
-        transaction.onerror = (e) => reject((e.target as any).error);
-
-        // すべてのノードをputする（一括コミットされる）
-        for (const node of nodes) {
-          store.put(node);
-        }
+        });
       });
     } catch (e) {
       console.error(`[NodeStore] Failed to import index:`, e);
