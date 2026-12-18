@@ -111,6 +111,19 @@ export class VfsInitializer {
     return { entries: parsed.entries, source };
   }
 
+  /**
+   * いま在るファイルの中身。無い・読めない（実体が手元に無い・壊れている）なら undefined。
+   * 配信物と比べて「違うとき・読めないときだけ書く」ための読み（T-1443）。取り寄せはしない。
+   */
+  private async _readHeld(path: string): Promise<string | undefined> {
+    if (!this.vfs.exists(SYSTEM_PRINCIPAL, path)) return undefined;
+    try {
+      return await this.vfs.readFile(SYSTEM_PRINCIPAL, path, { bypassFetch: true });
+    } catch (e) {
+      return undefined;
+    }
+  }
+
   async initialize(): Promise<void> {
     let deployedCount = 0;
     let updatedCount = 0;
@@ -188,20 +201,8 @@ export class VfsInitializer {
             await this.vfs.mkdir(SYSTEM_PRINCIPAL, upstreamPath);
           }
         } else {
-          let shouldWrite = true;
-          if (this.vfs.exists(SYSTEM_PRINCIPAL, upstreamPath)) {
-            try {
-              // パフォーマンス最適化: 既存ファイルと内容が完全に一致する場合は上書き(イベント発火)をスキップ
-              const currentContent = await this.vfs.readFile(SYSTEM_PRINCIPAL, upstreamPath, { bypassFetch: true });
-              if (currentContent === content) {
-                shouldWrite = false;
-              }
-            } catch (e) {
-              // 読み込みに失敗した場合は安全のため上書きする
-            }
-          }
-
-          if (shouldWrite) {
+          // いま在る中身が配信物と同じなら書かない（上書きも、変化の知らせも要らない）。違うとき・読めないときに書く
+          if ((await this._readHeld(upstreamPath)) !== content) {
             await this.vfs.writeFile(SYSTEM_PRINCIPAL, upstreamPath, content, {
               overwrite: true,
               system: true,
@@ -243,8 +244,16 @@ export class VfsInitializer {
           // system 配下であっても、利用者が書く層は強制上書きから除外する
           const isForceUpdateArea = isSystemArea && !isWriteLayer;
 
-          // autoUpdate が有効、かつ強制アップデート対象のファイル（システムライブラリ等）の場合のみ上書きする
-          if (node && node.kind === 'file' && isForceUpdateArea && autoUpdate) {
+          // autoUpdate が有効、かつ強制アップデート対象のファイル（システムライブラリ等）は、配信物の中身に合わせる。
+          // 合わせるために書くのは、いま在る中身が配信物と違うとき・読めないときだけ（T-1443。同じ中身を
+          // 起動のたびに書き直すと、OPFS の書き込みが遅いブラウザで、配信物のファイルの数だけ起動が遅くなる）
+          if (
+            node &&
+            node.kind === 'file' &&
+            isForceUpdateArea &&
+            autoUpdate &&
+            (await this._readHeld(cleanPath)) !== content
+          ) {
             await this.vfs.writeFile(SYSTEM_PRINCIPAL, cleanPath, content, {
               overwrite: true,
               system: true,
