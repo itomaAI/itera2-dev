@@ -342,21 +342,24 @@ describe('NodeStore — 確定をまとめる（T-1441）', () => {
 
     w.failOnCommit.add('x');
     const p1 = store.commitTransaction([file('x', null, 'x2', 50)], []);
+    const r1 = expect(p1).rejects.toBeTruthy(); // 断られる前に受け手を付ける
     await drain(w);
-    await expect(p1).rejects.toBeTruthy();
+    await r1;
     expect(w.writeTxs()).toHaveLength(2); // やり直さない
     w.failOnCommit.clear();
 
     w.abortOnCommit.add('x');
     const p2 = store.commitTransaction([file('x', null, 'x3', 60)], []);
+    const r2 = expect(p2).rejects.toBeTruthy(); // 断られる前に受け手を付ける
     await drain(w);
-    await expect(p2).rejects.toBeTruthy();
+    await r2;
     w.abortOnCommit.clear();
 
     w.throwOnPut.add('y');
     const p3 = store.commitTransaction([file('z', null), file('y', null)], []);
+    const r3 = expect(p3).rejects.toBeTruthy(); // 断られる前に受け手を付ける
     await drain(w);
-    await expect(p3).rejects.toBeTruthy();
+    await r3;
 
     expect(store.getNode('x')!.name).toBe('x');
     expect(store.getTotalSize()).toBe(5);
