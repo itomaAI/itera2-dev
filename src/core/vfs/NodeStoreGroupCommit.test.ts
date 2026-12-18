@@ -45,10 +45,13 @@ class FakeTx {
   onerror: ((e: unknown) => void) | null = null;
   onabort: (() => void) | null = null;
 
-  constructor(
-    private world: FakeWorld,
-    public mode: string,
-  ) {}
+  private world: FakeWorld;
+  mode: string;
+
+  constructor(world: FakeWorld, mode: string) {
+    this.world = world;
+    this.mode = mode;
+  }
 
   objectStore() {
     const req = () => {
