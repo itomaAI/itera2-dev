@@ -149,6 +149,8 @@ export class Engine {
   private unfinishedStreak: number = 0;
   /** 投げた道具のうち、結果がまだ届いていない本数（束をまたいで数える。閉じた束の遅い結果も含む。T-1396） */
   private undeliveredResults: number = 0;
+  /** 始まって、まだ返っていない道具の本数（束をまたいで数える。始めなかった道具は入らない。T-1440） */
+  private toolsInFlight: number = 0;
   /** 連続実行の上限に達して停止中か。解除は利用者の発言（と明示的なタスク要求）だけ。 */
   private haltedByToolCap: boolean = false;
   /** ユーザーが明示的に停止を要求したか（デバウンス待機中・ツール実行中の停止を成立させるため） */
@@ -385,6 +387,15 @@ export class Engine {
       outstandingTools: this.outstandingTools,
       scheduled: this.debounceTimer !== null,
     };
+  }
+
+  /**
+   * 走っている道具が在るか。追い越された束・止めた束のものも数える（T-1440）。
+   * status() の outstandingTools は、いちばん新しい束の本数だけ。古い束の道具は、次の束を投げた時点で見えなくなる。
+   * 返れば、結果は turn_end で届く
+   */
+  hasToolsInFlight(): boolean {
+    return this.toolsInFlight > 0;
   }
 
   /**
@@ -930,8 +941,9 @@ export class Engine {
       }
 
       record.started[index] = true;
+      this.toolsInFlight++;
       try {
-        const result = await this.tools.execute(action, context);
+        const result = await this.tools.execute(action, context).finally(() => this.toolsInFlight--);
 
         deliver(index, result ?? { log: '', trigger_llm: false });
       } catch (err: any) {

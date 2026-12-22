@@ -719,6 +719,8 @@
       showMessageBox: async (options) => transport.requestHost('host:show_message_box', { options }),
       showLoading: async (message) => transport.requestHost('host:show_loading', { message }),
       hideLoading: async () => transport.requestHost('host:hide_loading', {}),
+      // ホストのページの読み直しを頼む（T-1440）。{ wake, note, maxWaitSec }。preferences.allowGuestReload が true のときだけ
+      reload: async (opts = {}) => transport.requestHost('host:reload', { opts }),
     },
     // アプリをまたぐ「戻る／進む」（T-0453）。履歴はホスト（シェル）が持つ。活性の変化は system.on('nav_changed', …)
     nav: {

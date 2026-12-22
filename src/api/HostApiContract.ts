@@ -6,6 +6,7 @@
  */
 
 import type { CompiledGuest } from '../shell/windowing/GuestCompiler';
+import type { HostReloadAccepted, HostReloadOptions } from '../core/sys/HostReload';
 
 export interface ProcessInfo {
   pid: string;
@@ -137,6 +138,11 @@ export interface HostApiContract {
   'host:go_home': {
     request: Record<string, never>;
     response: boolean;
+  };
+  /** ホストのページの読み直しを頼む（T-1440）。すぐ返り、読み直しはルートのエンジンが空いた後。規則は core/sys/HostReload.ts */
+  'host:reload': {
+    request: { opts?: HostReloadOptions };
+    response: HostReloadAccepted;
   };
   'tools:register': {
     request: DynamicToolRegistration;
