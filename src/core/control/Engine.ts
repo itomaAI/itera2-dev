@@ -149,7 +149,11 @@ export class Engine {
   private unfinishedStreak: number = 0;
   /** 投げた道具のうち、結果がまだ届いていない本数（束をまたいで数える。閉じた束の遅い結果も含む。T-1396） */
   private undeliveredResults: number = 0;
-  /** 始まって、まだ返っていない道具の本数（束をまたいで数える。始めなかった道具は入らない。T-1440） */
+  /**
+   * 始まって、まだ返っていない道具の本数（束をまたいで数える。T-1440）。
+   * undeliveredResults では代われない: 止めた束の始めなかった道具は、始まるはずだった時刻に黙って減る（知らせが無い）。
+   * それが最後の 1 本だと、空くのを知らせで待つ側（HostReload）が気付けない
+   */
   private toolsInFlight: number = 0;
   /** 連続実行の上限に達して停止中か。解除は利用者の発言（と明示的なタスク要求）だけ。 */
   private haltedByToolCap: boolean = false;
@@ -943,7 +947,12 @@ export class Engine {
       record.started[index] = true;
       this.toolsInFlight++;
       try {
-        const result = await this.tools.execute(action, context).finally(() => this.toolsInFlight--);
+        let result: ToolResult | null;
+        try {
+          result = await this.tools.execute(action, context);
+        } finally {
+          this.toolsInFlight--;
+        }
 
         deliver(index, result ?? { log: '', trigger_llm: false });
       } catch (err: any) {
