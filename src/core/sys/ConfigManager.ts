@@ -52,8 +52,9 @@ export interface OsConfig {
      */
     vfsNodeLimits?: { warn?: number; max?: number };
     /**
-     * ゲストがホストのページの読み直しを頼めるか（MetaOS.host.reload。T-1440）。
-     * true のときだけ。キーが無ければ断る。配信の preferences.json には書かない
+     * ゲストが頼むホストのページの読み直し（MetaOS.host.reload。T-1440）を受けるか。true のときだけ受ける。
+     * 誤って呼ばれても動かないための線（キーが無ければ無効）。ゲストも updateConfig でこの値を書けるので、
+     * 利用者の許しの保証ではない。配信の preferences.json には書かない
      */
     allowGuestReload?: boolean;
   };

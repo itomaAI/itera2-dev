@@ -3,8 +3,9 @@
  * ゲストが頼むホストのページの読み直し（MetaOS.host.reload。T-1440）。
  *
  * ■ 規則
- * - 読み直しは、走っている生成・道具・アプリのエンジン・タイマーを全部切る。だから利用者が許したとき
- *   （preferences.allowGuestReload === true）だけ、ルートのエンジンに仕えるプロセスからだけ受ける
+ * - 読み直しは、走っている生成・道具・アプリのエンジン・タイマーを全部切る。だから preferences.allowGuestReload が true の
+ *   ときだけ、ルートのエンジンに仕えるプロセスからだけ受ける。この設定は、誤って呼ばれても動かないための線（既定は無効）。
+ *   ゲストも updateConfig でこの値を書けるので、利用者の許しの保証ではない
  * - 受けたらすぐ返し、ルートのエンジンが空いてから読み直す。空かないまま maxWaitSec を過ぎたら取りやめ、会話に 1 行置く
  * - 読み直しの後の知らせは、sessionStorage の控えから作る（会話の履歴を材料にしない）
  *
@@ -137,7 +138,7 @@ export class HostReload {
   /** 依頼を受ける。受けられなければ理由を付けて投げる（何も残さない） */
   request(caller: HostReloadCaller, opts: unknown): HostReloadAccepted {
     if (this.deps.allowed() !== true) {
-      throw new Error('host.reload: disabled. The user can allow it by setting preferences.allowGuestReload to true.');
+      throw new Error('host.reload: disabled (preferences.allowGuestReload is not true).');
     }
     if (caller.engine !== this.deps.root.id) {
       throw new Error('host.reload: only processes that serve the root engine can request a reload.');
