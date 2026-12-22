@@ -29,6 +29,7 @@ function world(outputs: string[], preferences: Record<string, unknown> = {}) {
     impl: async () => ({ log: 'yielded', trigger_llm: false }),
   });
   for (const [name, ms] of [
+    ['instant', 0],
     ['quick', 100],
     ['slow', 20_000],
   ] as const) {
@@ -172,6 +173,31 @@ describe('HostReload と本物のエンジン', () => {
     await advance(100);
     expect(w.reloads).toHaveLength(1);
     expect(w.reloads[0].status).toEqual(IDLE);
+  });
+
+  it('始まった道具がもう返っていて、始めなかった道具だけが残る間に止められても、読み直す（始めなかった道具は知らせを出さない）', async () => {
+    const w = world(['<instant />\n<slow />\n<slow />\n<yield />']);
+    await w.root.post('user', 'go', { trigger_llm: true });
+    await advance(DEBOUNCE + 1000 + 10); // instant は返った。残りは 50ms おきに始まるはずだった
+    expect(w.root.engine.status().outstandingTools).toBe(3);
+    w.request();
+    w.root.stop();
+    await advance(5000);
+    expect(w.reloads).toHaveLength(1);
+    expect(w.reloads[0].status).toEqual(IDLE);
+  });
+
+  it('道具の口が同期に投げても、走っている道具として残らない', async () => {
+    const w = world(['<quick />', '<finish />']);
+    const execute = w.root.tools.execute;
+    (w.root.tools as any).execute = (action: any, context: any) => {
+      if (action.type === 'quick') throw new Error('sync');
+      return execute(action, context);
+    };
+    await w.root.post('user', 'go', { trigger_llm: true });
+    await advance(60_000);
+    expect(w.generate).toHaveBeenCalledTimes(2);
+    expect(w.root.engine.hasToolsInFlight()).toBe(false);
   });
 
   it('利用者が止めたら、止まりきってから読み直す', async () => {
