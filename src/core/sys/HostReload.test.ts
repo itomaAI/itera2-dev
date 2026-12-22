@@ -29,7 +29,7 @@ function world(over: Partial<HostReloadDeps> = {}, stored: Record<string, string
       if (data.delete(k)) log.push('remove');
     },
   };
-  const state = { busy: false, scheduled: false };
+  const state = { busy: false, scheduled: false, inFlight: false };
   const listeners: Record<string, Array<() => void>> = {};
   const emit = (event: string) => (listeners[event] ?? []).forEach((cb) => cb());
   const posts: Array<{ role: string; content: any; meta: any }> = [];
@@ -46,7 +46,11 @@ function world(over: Partial<HostReloadDeps> = {}, stored: Record<string, string
     version: '2.27.0',
     root: {
       id: 'root',
-      engine: { status: () => ({ ...state }), settled: async () => {} },
+      engine: {
+        status: () => ({ busy: state.busy, scheduled: state.scheduled }),
+        hasToolsInFlight: () => state.inFlight,
+        settled: async () => {},
+      },
       on: (event, cb) => void (listeners[event] ??= []).push(cb),
       post: async (role, content, meta) => {
         posts.push({ role, content, meta });
@@ -199,7 +203,7 @@ describe('HostReload: 受けて、空いてから読み直す', () => {
     expect(JSON.parse(w.data.get(HOST_RELOAD_KEY)!)).toMatchObject({ wake: false, note: '' });
   });
 
-  it.each(['busy', 'scheduled'] as const)('%s の間は読み直さず、空いた知らせで 1 回', async (flag) => {
+  it.each(['busy', 'scheduled', 'inFlight'] as const)('%s の間は読み直さず、空いた知らせで 1 回', async (flag) => {
     const w = world();
     await w.ready();
     w.state[flag] = true;

@@ -11,6 +11,7 @@ import { Translator } from '../cognitive/Translator';
  * 本物のエンジンの束と組んで、「空いた」を正しく言えるかを見る（T-1440）。
  * loop_stop は回の中（まだ running）で出るので、知らせの中で status() を見るだけでは空いたことにならない。
  * また、連続実行の上限で止まった後に返った道具の結果では、loop_stop が出ない。
+ * 道具を待たずに起きる方針（realtime）では、次の束を投げると、前の束の返っていない道具が status() から見えなくなる。
  */
 
 const DEBOUNCE = 1500;
@@ -21,6 +22,11 @@ function world(outputs: string[], preferences: Record<string, unknown> = {}) {
     name: 'finish',
     description: 'f',
     impl: async () => ({ log: 'stopped', trigger_llm: false, halt_loop: true }),
+  });
+  registry.registerSystemTool('sys', 'System', {
+    name: 'yield',
+    description: 'y',
+    impl: async () => ({ log: 'yielded', trigger_llm: false }),
   });
   for (const [name, ms] of [
     ['quick', 100],
@@ -135,6 +141,35 @@ describe('HostReload と本物のエンジン', () => {
     await w.root.post('user', 'two', { trigger_llm: true });
     await advance(60_000);
     expect(w.generate).toHaveBeenCalledTimes(2);
+    expect(w.reloads).toHaveLength(1);
+    expect(w.reloads[0].status).toEqual(IDLE);
+  });
+
+  it('前の束の道具が返らないまま次の回が finish で終わっても、その結果が返って読まれるまで待つ', async () => {
+    const w = world(['<quick />\n<slow />\n<yield />', '<finish />', '<finish />']);
+    await w.root.post('user', 'go', { trigger_llm: true });
+    w.request();
+    await advance(15_000);
+    // quick の結果で起きて finish まで済んだ。slow はまだ走っているが、status() には出ない
+    expect(w.generate).toHaveBeenCalledTimes(2);
+    expect(w.root.engine.status()).toEqual(IDLE);
+    expect(w.reloads).toEqual([]);
+    await advance(30_000);
+    expect(w.generate).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(w.history.get())).toContain('slow done');
+    expect(w.reloads).toHaveLength(1);
+    expect(w.reloads[0].status).toEqual(IDLE);
+  });
+
+  it('道具の途中で止められたら、始まっていた道具が返ったところで読み直す（始めなかった道具は待たない）', async () => {
+    const w = world(['<quick />\n<slow />\n<slow />\n<yield />']);
+    await w.root.post('user', 'go', { trigger_llm: true });
+    await advance(DEBOUNCE + 1000 + 10); // quick だけが始まっている（2 本目は 50ms 後）
+    w.request();
+    w.root.stop();
+    await advance(50);
+    expect(w.reloads).toEqual([]);
+    await advance(100);
     expect(w.reloads).toHaveLength(1);
     expect(w.reloads[0].status).toEqual(IDLE);
   });
