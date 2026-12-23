@@ -70,6 +70,8 @@ import { promptCloudSignInAtBoot } from '../services/CloudSignInPrompt';
 import { StorageLossGuard } from '../../core/sys/StorageLossGuard';
 import { instanceGuard } from '../../core/sys/InstanceGuard';
 import { LocalReset } from '../../core/sys/LocalReset';
+import { HostReload } from '../../core/sys/HostReload';
+import { OS_VERSION } from '../../config/version';
 import { VfsFsck } from '../../core/vfs/VfsFsck';
 import { LocaleService } from '../services/LocaleService';
 import { t } from '../../i18n/i18n';
@@ -366,6 +368,19 @@ export class SystemBootstrapper {
     });
     streamIndicator = new DeviceStreamIndicator(deviceStreams, streamLabelOf);
 
+    // ゲストが頼むページの読み直し（MetaOS.host.reload。T-1440）
+    const hostReload = new HostReload({
+      allowed: () => configManager.get('preferences')?.allowGuestReload,
+      store: () => window.sessionStorage,
+      now: () => Date.now(),
+      reload: () => window.location.reload(),
+      // 会話の保存は 0.5 秒遅れて走る。待たずに読み直すと、最後のターンが残らない
+      flush: () => historyStore.persist(),
+      notify: (message) => dialogService.notify(message),
+      version: OS_VERSION,
+      root,
+    });
+
     new HostApiRouter(transport, {
       vfs,
       configManager,
@@ -382,6 +397,7 @@ export class SystemBootstrapper {
       sessionManager,
       vendorCatalog: new VendorCatalog(vendorHrefOf(import.meta.env.BASE_URL, document.baseURI)),
       shell: shellFacade as any,
+      hostReload,
     });
 
     const orchestrator = new EventOrchestrator(
@@ -497,6 +513,8 @@ export class SystemBootstrapper {
 
     await cognitiveManager.refreshEngineConfig();
     await maintenanceDaemon.start();
+    // 前のページが読み直しの控えを残していれば、会話に知らせる（T-1440）
+    hostReload.onBooted();
 
     // 同期アダプタの読み込み。
     // DesktopEnvironment の構築後でなければ描画スロットを受け取れないため、

@@ -51,6 +51,12 @@ export interface OsConfig {
      * 正の整数でない欄は既定へ、warn > max なら warn = max（core/vfs/nodeLimits.ts。配線は値をそのまま渡す）
      */
     vfsNodeLimits?: { warn?: number; max?: number };
+    /**
+     * ゲストが頼むホストのページの読み直し（MetaOS.host.reload。T-1440）を受けるか。true のときだけ受ける。
+     * 誤って呼ばれても動かないための線（キーが無ければ無効）。ゲストも updateConfig でこの値を書けるので、
+     * 利用者の許しの保証ではない。配信の preferences.json には書かない
+     */
+    allowGuestReload?: boolean;
   };
   appearance: {
     theme: string;

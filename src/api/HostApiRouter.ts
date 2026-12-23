@@ -8,6 +8,7 @@ import type { VfsService } from '../core/vfs/VfsService';
 import type { Actor } from '../core/vfs/VfsHandle';
 import type { ConfigManager } from '../core/sys/ConfigManager';
 import type { VendorCatalog } from '../core/sys/VendorCatalog';
+import type { HostReload } from '../core/sys/HostReload';
 import type { Turn, TurnContent, TurnMeta } from '../core/state/HistoryManager';
 import type { StopOptions } from '../core/control/Engine';
 import type { DynamicToolRegistration, ProcessInfo } from './HostApiContract';
@@ -140,6 +141,8 @@ export interface RouterDeps {
   vendorCatalog?: VendorCatalog;
   /** 端末ローカルの小さな状態（MetaOS.storage.local。T-0771）。省くとホストの localStorage で作る */
   guestLocalStore?: GuestLocalStore;
+  /** ホストのページの読み直し（MetaOS.host.reload。T-1440）。無ければ「Reload is not available.」 */
+  hostReload?: Pick<HostReload, 'request'>;
 }
 
 export class HostApiRouter {
@@ -776,6 +779,12 @@ export class HostApiRouter {
       await d.processManager.spawn(moverOf(sourcePid), { path: homePath, show: true });
       if (d.shell) d.shell._closeMobileDrawers();
       return true;
+    });
+    // ホストのページの読み直しを頼む（T-1440）。受けるか・いつ読み直すかは core/sys/HostReload.ts が決める
+    t.registerHandler('host:reload', async ({ opts }, sourcePid) => {
+      if (!d.hostReload) throw new Error('Reload is not available.');
+      const engine = d.processManager?.processes.get(sourcePid)?.engine ?? null;
+      return d.hostReload.request({ pid: sourcePid, engine }, opts);
     });
 
     // ==========================================
