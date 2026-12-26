@@ -36,10 +36,12 @@ This directory holds the dynamic configuration of your OS environment.
 *   **`llm.json`**: Configures the active AI provider and model.
     ```json
     {
-      "model": "anthropic/claude-3-5-sonnet-20241022",
-      "temperature": 1.0
+      "model": "anthropic/claude-sonnet-5-6"
     }
     ```
+    Sampling parameters (`temperature`, `top_p`, `top_k`) go to Anthropic only when they are written here; none is
+    added by default. Recent models reject them (Claude Opus 5.6 and Sonnet 5.6 can answer 400), and they are never
+    sent to Gemini, so leave them out unless a model needs one.
     A Gemini model called with your own API key goes through Google's Interactions API (`/v1beta/interactions`).
     Each reply is stored by Google (`store=true`; see Google's data retention rules), and the next turn sends only
     the new messages with `previous_interaction_id`, so the model keeps its own reasoning across turns. Whenever the
