@@ -71,8 +71,10 @@ export class AnthropicAdapter extends BaseLLMAdapter {
       system: system,
       messages: messages,
       stream: true,
-      temperature: this.config.temperature ?? 1.0,
     };
+
+    // temperature / top_p / top_k は、設定（llm.json）に書いて在るときだけ送る（下の filteredConfig が写す）。既定の 1.0 は付けない。
+    // Claude Opus 5.6・Sonnet 5.6 は、サンプリングの引数が在ると 400 を返し得る（2026-12 の移行の手引き）。API の既定は 1.0 なので、付けなくても同じ。
 
     const filteredConfig = filterNestedObject(this.config, ANTHROPIC_ALLOWED_STRUCTURE);
     Object.assign(payload, filteredConfig);
