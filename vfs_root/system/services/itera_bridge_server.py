@@ -24,6 +24,9 @@ Itera OS の VFS へ `local/<接続名>/<ルート名>` としてマウントさ
   * 認証は任意。serve --require-token を付けたサーバーだけが、設定の置き場の token ファイルと
     同じトークン（Authorization: Bearer）を持った相手を通す。付けなければ今までどおり誰でも通す。
     届く範囲を決めるのは listen 先と経路で、トークンはその内側の関門である。
+  * 番人のスレッド（走査のループ・変更監視の読むスレッド）は、失敗で黙って終わらない。
+    走査の失敗は次の刻みでやり直し、読むスレッドが終わっていたら張り直す。
+    どちらも /api/status（scanError・watching・watchRestarts）とログに出す。
 """
 
 import argparse
@@ -45,11 +48,14 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "3.9.0"
+VERSION = "3.9.1"
 # long-poll（変更があるまで応答を保留する）の上限と刻み。
 # 刻みは応答の遅れの下限になるので細かく、ただし空回りが目に見えない程度に。
 MAX_LONG_POLL_SEC = 60.0
 LONG_POLL_STEP_SEC = 0.1
+# 変更監視の読むスレッドが終わっていたら張り直す。張り直した直後にまた終わったときは、これだけあける
+# （刻みごとに木を歩き直さない）。
+WATCH_RESTART_GAP_SEC = 30.0
 CONFIG_DIR = (
     Path(os.environ["ITERA_CONFIG_DIR"]).expanduser()
     if os.environ.get("ITERA_CONFIG_DIR")
@@ -226,6 +232,8 @@ class RootScanner:
         # 中身が実際に変わったときだけ増える番号。OS 側はこれを見て調停する。
         # lastScan では駄目で、無変更でも 60 秒ごとに動くため毎回調停してしまう。
         self.rev = 0
+        # 最後の走査が失敗した訳（成功したら None）。/api/status の scanError に出る。
+        self.scan_error = None
 
     def set_ignore(self, patterns):
         with self.lock:
@@ -282,11 +290,17 @@ class RootScanner:
                 rel = f"{rel_dir}/{d}" if rel_dir else d
                 if self.is_ignored(rel):
                     continue
+                try:
+                    mtime = int(os.stat(os.path.join(dirpath, d)).st_mtime * 1000)
+                except OSError:
+                    # 一覧に出た後で消えた（rm -rf の途中など）。この 1 つを飛ばす（降りない）。
+                    # ここで落ちると、走査ごと止まる。
+                    continue
                 kept.append(d)
                 new_meta[rel] = {
                     "kind": "directory",
                     "size": 0,
-                    "updatedAt": int(os.stat(os.path.join(dirpath, d)).st_mtime * 1000),
+                    "updatedAt": mtime,
                     "hash": None,
                 }
             dirnames[:] = kept
@@ -471,6 +485,10 @@ class Bridge:
                 # 監視が張れているか。**黙って効いていない**のがいちばん困るので必ず出す。
                 "watching": bool(self.watcher and self.watcher.is_watching(name)),
                 "watchError": self.watcher.error_of(name) if self.watcher else "the watcher is not running",
+                # 読むスレッドが終わっていて、張り直した回数（ふつうは 0。増えるなら、訳がサーバーのログに出ている）。
+                "watchRestarts": self.watcher.restarts.get(name, 0) if self.watcher else 0,
+                # 最後の走査が失敗した訳（ふつうは None）。
+                "scanError": s.scan_error if s else None,
                 # いま効いている無視パターン。OS 側は自分の一覧と比べ、違えば送り直す。
                 # 旧サーバーはこの鍵を持たないので、OS 側は「無ければ送らない」と判断できる。
                 "ignorePatterns": list(s.ignore) if s else [],
@@ -899,7 +917,26 @@ def _make_filtered_inotify(scanner):
             return False
         return scanner.is_ignored(rel.replace(os.sep, "/"))
 
+    class _WdForPath(dict):
+        """ディレクトリ → watch の番号。**watch を張らなかった（除外した）ディレクトリを引かれても落ちない。**
+
+        watchdog は、新しいディレクトリを見つけると、その下を歩いて（read_events の中の
+        _recursive_simulate）、ファイルごとに「親のディレクトリの watch」をここで引く。親が、除外して
+        watch を張らなかったディレクトリ（__pycache__ …）だと KeyError になり、読むスレッドごと終わって、
+        以後、変化が 1 つも届かなかった（T-1481。実機では、起動から 1 時間もたなかった）。
+        -1 は「watch が無い」の番号（下の _add_watch が、除外に返すのと同じ。カーネルの番号は 1 から）。
+        載せはしない（in・一覧・削除は、前のまま）。
+        """
+
+        def __missing__(self, key):
+            return -1
+
     class FilteredInotify(Inotify):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # 読むスレッドが起きるのは、この後（InotifyBuffer は、作ってから start する）。
+            self._wd_for_path = _WdForPath(self._wd_for_path)
+
         def _add_watch(self, path, mask):
             # 起動時の一括登録だけでなく、**後から作られたディレクトリ**もここを通る。
             if ignored(path):
@@ -944,6 +981,9 @@ class RootWatcher:
         self.watches = {}
         self.errors = {}
         self.error = None
+        # ルート → 読むスレッドが終わっていて、張り直した回数／最後に張り直した時刻
+        self.restarts = {}
+        self.last_restart = {}
         # schedule 中だけ watchdog の内部クラスを差し替えるので、同時に走らせない。
         self._schedule_lock = threading.Lock()
         try:
@@ -1020,8 +1060,67 @@ class RootWatcher:
         for name in list(self.bridge.scanners.keys()):
             self.watch(name)
 
+    def _reader_alive(self, name):
+        """そのルートの監視が、本当に動いているか（変化を読むスレッドが生きているか）。
+
+        監視を張った（self.watches に在る）だけでは、動いているとは言えない。watchdog の inotify の
+        読むスレッド（InotifyBuffer）が例外で終わると、emitter は待ち続けるだけで、何も届かなくなる。
+        読むスレッドを持たない作り（inotify でない OS）では、emitter が生きていれば、動いているとする。
+        """
+        w = self.watches.get(name)
+        if w is None or not self.observer:
+            return False
+        for emitter in list(getattr(self.observer, "emitters", ())):
+            if getattr(emitter, "watch", None) is not w:
+                continue
+            if not emitter.is_alive():
+                return False
+            reader = getattr(emitter, "_inotify", None)
+            if reader is not None and hasattr(reader, "is_alive") and not reader.is_alive():
+                return False
+            return True
+        return False
+
     def is_watching(self, name):
-        return name in self.watches
+        # **黙って効いていない**のがいちばん困る。張った、ではなく、いま動いている、を答える。
+        return self._reader_alive(name)
+
+    def check(self, now=None):
+        """読むスレッドが終わっている監視を、張り直す（scan_loop が刻みごとに呼ぶ）。張り直したルートの名前を返す。
+
+        張り直すと、木を歩いて、いま在るディレクトリの全部に watch を張る。終わっていた間の変化は
+        届いていないので、走査し直させる（touch）。張り直した直後にまた終わったら、
+        WATCH_RESTART_GAP_SEC はあける（刻みごとに木を歩き直さない）。その間は watching が false で、訳が出る。
+        """
+        if not self.observer:
+            return []
+        now = time.time() if now is None else now
+        revived = []
+        for name in list(self.watches.keys()):
+            if self._reader_alive(name):
+                continue
+            last = self.last_restart.get(name)
+            if last is not None and now - last < WATCH_RESTART_GAP_SEC:
+                self.errors[name] = (
+                    "The watcher stopped again right after a restart "
+                    f"(restarted {self.restarts.get(name, 0)} time(s)). "
+                    f"Retrying every {int(WATCH_RESTART_GAP_SEC)} s; see the server log for the reason."
+                )
+                continue
+            self.last_restart[name] = now
+            self.restarts[name] = self.restarts.get(name, 0) + 1
+            print(
+                f"[itera] The change watcher of root '{name}' had stopped. "
+                f"Watching again (restart #{self.restarts[name]}) and rescanning.",
+                file=sys.stderr, flush=True,
+            )
+            self.unwatch(name)
+            self.watch(name)  # 張れなければ、訳が errors に残る（watching は false のまま）
+            scanner = self.bridge.scanners.get(name)
+            if scanner is not None:
+                scanner.touch()
+            revived.append(name)
+        return revived
 
     def error_of(self, name):
         return self.errors.get(name) or self.error
@@ -1040,16 +1139,54 @@ def scan_loop(bridge, quiet_sec=1.5, safety_sec=60.0):
     （v2.0 はそれで 13GB のツリー移動時に事実上ハングした）。"""
     last_touch = {}
     while True:
-        now = time.time()
-        for name, scanner in list(bridge.scanners.items()):
-            if scanner.dirty:
-                last_touch.setdefault(name, now)
-                if now - last_touch[name] >= quiet_sec:
-                    scanner.scan()
-                    last_touch.pop(name, None)
-            elif now - scanner.last_scan >= safety_sec:
-                scanner.scan()
+        try:
+            scan_tick(bridge, last_touch, time.time(), quiet_sec, safety_sec)
+        except Exception as e:
+            # scan_tick は投げない作りだが、このスレッドが終わると、保険の走査も止まる。もう 1 段、受ける。
+            _complain("scan_loop", f"The scan loop hit an error and continues: {type(e).__name__}: {e}")
         time.sleep(0.5)
+
+
+_complaints = {}
+
+
+def _complain(key, message):
+    """同じ文を、刻みごとには書かない（文が変わったときだけ、ログに 1 行）。"""
+    if _complaints.get(key) != message:
+        _complaints[key] = message
+        print(f"[itera] {message}", file=sys.stderr, flush=True)
+
+
+def scan_tick(bridge, last_touch, now, quiet_sec=1.5, safety_sec=60.0):
+    """scan_loop の 1 刻み。汚れてから quiet_sec の静穏待ちの後に走査・汚れていなければ safety_sec ごとの保険の走査。
+
+    **この中のどれが失敗しても、例外を外へ出さない**（T-1481）。ここで落ちると scan_loop のスレッドが終わり、
+    保険の走査も止まって、同期が全部、黙って止まる。失敗は /api/status（scanError・watchError）とログに出し、
+    走査は、静穏待ちをもう 1 回おいて、やり直す。
+    """
+    if bridge.watcher:
+        try:
+            bridge.watcher.check()
+        except Exception as e:
+            _complain("watcher", f"Checking the change watcher failed: {type(e).__name__}: {e}")
+    for name, scanner in list(bridge.scanners.items()):
+        if scanner.dirty:
+            last_touch.setdefault(name, now)
+            if now - last_touch[name] < quiet_sec:
+                continue
+        elif now - scanner.last_scan < safety_sec:
+            continue
+        try:
+            scanner.scan()
+            last_touch.pop(name, None)
+            scanner.scan_error = None
+            _complaints.pop(f"scan:{name}", None)
+        except Exception as e:
+            message = f"{type(e).__name__}: {e}"
+            scanner.scan_error = message
+            _complain(f"scan:{name}", f"Scanning root '{name}' failed and will be retried: {message}")
+            scanner.touch()
+            last_touch[name] = now
 
 
 # --------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Local Bridge — working with a local machine from Itera
 
-Last updated: 2026-11-17 / server v3.9.0 / daemon v3.14
+Last updated: 2026-12-27 / server v3.9.1 / daemon v3.14
 
 Connects part of the VFS to a real directory on a host machine (your PC or a GPU server).
 **It is not only file sync: it also covers shell execution, search, and materialising / releasing files to stubs.**
@@ -258,6 +258,10 @@ That is what "Clean up ignored stubs" on each root is for.
   runs **only on the 60-second safety scan** (slow, but not stopped).
   The reason is in `watchError` (watchdog not installed, inotify limit, …).
   Before v3.3.0, roots added with `attach` were always in this state.
+  `watching` is `true` only while the thread that reads the change events is alive (server v3.9.1). If that thread ever
+  stops, the server starts the watcher again within a second, rescans the root and counts it in `watchRestarts`
+  (normally `0`; the reason is in the server log). A scan that fails is retried, and its reason is in `scanError`
+  (normally `null`). Servers before v3.9.1 kept saying `watching: true` after the reader thread had died — see the change log.
 * **Do not write inside `bash_exec` when measuring propagation time.**
   `/api/exec` calls **`touch()` on every scanner when the command ends**, so the change is noticed by that `touch`
   rather than by the watcher, and the measurement is meaningless. Delay the write with `setsid` so that it fires after exec has returned.
@@ -303,6 +307,17 @@ The large spread comes from that 0–5 seconds.
 
 ## Change log
 
+* Server v3.9.1 — **The change watcher no longer dies quietly** (T-1481). When a new directory already held an ignored
+  directory with files in it (`__pycache__`, `node_modules`, `.git` …) by the time the watcher looked at it, the thread
+  that reads inotify events ended with a `KeyError` inside watchdog, and from then on **no change was reported at all**:
+  the root ran only on the 60-second safety scan and on the rescan at the end of each `bash_exec`, while `/api/status`
+  kept saying `watching: true` (on a busy machine this happened within an hour of every start).
+  Now a lookup of a directory that was deliberately left unwatched no longer raises; `watching` is `true` only while the
+  reader thread is alive; a dead reader is noticed on the next tick, the watcher is started again and the root is rescanned
+  (`watchRestarts` counts it; at most once every 30 s); a failing scan no longer ends the scan loop (`scanError` holds the
+  reason and the scan is retried); a directory that vanishes between listing and `stat` is skipped.
+  To tell whether an older server is affected:
+  `journalctl --user -u itera-bridge.service | grep -n "Exception in thread\|KeyError"`.
 * Server v3.9.0 / daemon v3.14 — **Optional connection token** (T-0874). `serve --require-token` lets in only the clients that send
   the token kept in `<config dir>/token`; `token` / `token --rotate` print and replace it. The daemon, the settings app and Home send
   the token of the connection (`connections[].token`), and a refusal shows as "Token required" / "Token rejected" rather than as a

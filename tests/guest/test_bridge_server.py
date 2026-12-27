@@ -216,6 +216,261 @@ def test_watcher_honours_per_root_ignore(tmp_path):
     assert _watched_rel(mod, root, scanner) == [".", "keep"]
 
 
+# ---------- 番人のスレッドが死なない・死んだら見える（T-1481） ----------
+def _watched(inotify, root):
+    return {os.path.relpath(os.fsdecode(p), str(root)).replace(os.sep, "/") for p in inotify._wd_for_path}
+
+
+def _wait(cond, sec):
+    end = time.time() + sec
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return bool(cond())
+
+
+def _reader_of(watcher, name):
+    """そのルートの inotify を読むスレッド（watchdog の InotifyBuffer）。"""
+    w = watcher.watches[name]
+    for em in watcher.observer.emitters:
+        if em.watch is w:
+            return em._inotify
+    raise AssertionError("no emitter for the watch")
+
+
+def _kill_reader(srv, watcher, name):
+    """読むスレッドを、わざと落とす（次の read_events で例外）。"""
+    reader = _reader_of(watcher, name)
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated reader crash")
+
+    reader._inotify.read_events = boom
+    # 読むのを待っているスレッドを起こす → 戻って、次の read_events で落ちる
+    (srv["dir"] / f"wake_{time.time_ns()}.txt").write_text("x", encoding="utf-8")
+    assert _wait(lambda: not reader.is_alive(), 3)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify は Linux のみ")
+def test_reader_survives_files_inside_an_ignored_dir_created_later(tmp_path):
+    """監視しているディレクトリに、除外するディレクトリと、その中のファイルが出来ても、読む側が落ちない。
+
+    watchdog は、新しいディレクトリを見つけると、その下を歩いて（read_events の中の _recursive_simulate）、
+    ファイルごとに「親のディレクトリの watch」を引く。親が、除外して watch を張らなかったディレクトリ
+    （__pycache__ …）だと KeyError になり、読むスレッドが終わって、以後、変化が 1 つも届かなかった
+    （実機: KeyError: b'…/tmp/t1471/__pycache__'）。
+    スレッドを使わずに read_events() を直に呼ぶ（木を作り終えてから読む ＝ 競合しない）。
+    """
+    mod = _load_module()
+    root = tmp_path / "root"
+    (root / "src").mkdir(parents=True)
+    scanner = mod.RootScanner("t", str(root), list(mod.DEFAULT_IGNORE))
+    inotify = mod._make_filtered_inotify(scanner)(os.fsencode(str(root)), recursive=True)
+    try:
+        (root / "src" / "__pycache__").mkdir()
+        (root / "src" / "__pycache__" / "a.cpython-313.pyc").write_bytes(b"x")
+
+        inotify.read_events()  # 直す前は、ここで KeyError
+
+        assert "src/__pycache__" not in _watched(inotify, root)
+        # その後の変化も読める
+        (root / "src" / "x.txt").write_text("x", encoding="utf-8")
+        names = {os.fsdecode(e.src_path) for e in inotify.read_events()}
+        assert str(root / "src" / "x.txt") in names
+    finally:
+        inotify.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify は Linux のみ")
+def test_reader_survives_a_new_dir_that_already_holds_an_ignored_dir(tmp_path):
+    """新しいディレクトリの下に、除外するディレクトリ（中にファイル）と、ふつうのディレクトリが在る。
+
+    除外しない方には watch が張られ、除外する方には張られず、読む側は落ちない。
+    """
+    mod = _load_module()
+    root = tmp_path / "root"
+    root.mkdir()
+    scanner = mod.RootScanner("t", str(root), list(mod.DEFAULT_IGNORE))
+    inotify = mod._make_filtered_inotify(scanner)(os.fsencode(str(root)), recursive=True)
+    try:
+        job = root / "job"
+        (job / "node_modules" / "pkg").mkdir(parents=True)
+        (job / "node_modules" / "pkg" / "index.js").write_text("x", encoding="utf-8")
+        (job / "sub").mkdir()
+        (job / "sub" / "b.txt").write_text("b", encoding="utf-8")
+
+        inotify.read_events()  # 直す前は、ここで KeyError
+
+        rel = _watched(inotify, root)
+        assert "job" in rel and "job/sub" in rel
+        assert "job/node_modules" not in rel and "job/node_modules/pkg" not in rel
+
+        (job / "sub" / "c.txt").write_text("c", encoding="utf-8")
+        names = {os.fsdecode(e.src_path) for e in inotify.read_events()}
+        assert str(job / "sub" / "c.txt") in names
+    finally:
+        inotify.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify は Linux のみ")
+def test_watcher_still_hears_changes_after_many_new_dirs_with_pycache(srv):
+    """本物の監視（スレッドつき）で、__pycache__ つきの新しいディレクトリを続けて作った後も、変化が届く。"""
+    mod, scanner, d = srv["mod"], srv["scanner"], srv["dir"]
+    watcher = mod.start_watchers(srv["bridge"])
+    try:
+        for i in range(30):
+            job = d / f"job_{i}"
+            (job / "__pycache__").mkdir(parents=True)
+            (job / "__pycache__" / "m.cpython-313.pyc").write_bytes(b"x")
+        time.sleep(0.6)
+        scanner.scan()
+        assert scanner.dirty is False
+
+        (d / "a.txt").write_text("changed after the storm", encoding="utf-8")
+        assert _wait(lambda: scanner.dirty, 3), "the watcher no longer reports changes"
+        assert watcher.is_watching("root_a")
+    finally:
+        watcher.observer.stop()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify は Linux のみ")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_watcher_notices_a_dead_reader_and_starts_over(srv):
+    """読むスレッドが（どんな訳でも）終わったら: watching と言わない → 見回りで張り直す → 走査し直させる → また届く。"""
+    mod, scanner, d, client = srv["mod"], srv["scanner"], srv["dir"], srv["client"]
+    watcher = mod.start_watchers(srv["bridge"])
+    try:
+        root = client.get("/api/status").json()["roots"][0]
+        assert root["watching"] is True
+        assert root["watchRestarts"] == 0
+
+        _kill_reader(srv, watcher, "root_a")
+        scanner.scan()
+
+        # 死んでいる間は、張れていると言わない（黙って効いていないのが、いちばん困る）
+        assert watcher.is_watching("root_a") is False
+        assert client.get("/api/status").json()["roots"][0]["watching"] is False
+
+        assert watcher.check() == ["root_a"]
+        assert watcher.is_watching("root_a") is True
+        assert watcher.restarts["root_a"] == 1
+        assert scanner.dirty is True  # 死んでいた間の変化は届いていない ＝ 走査し直させる
+
+        scanner.scan()
+        (d / "after.txt").write_text("y", encoding="utf-8")
+        assert _wait(lambda: scanner.dirty, 3), "no change reported after the restart"
+
+        root = client.get("/api/status").json()["roots"][0]
+        assert root["watching"] is True
+        assert root["watchRestarts"] == 1
+        assert root["watchError"] is None
+
+        # 生きている監視には、何もしない
+        assert watcher.check() == []
+        assert watcher.restarts["root_a"] == 1
+    finally:
+        watcher.observer.stop()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify は Linux のみ")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_watcher_does_not_restart_in_a_tight_loop(srv):
+    """張り直した直後にまた死んだら、続けては張り直さない（刻みごとに木を歩き直さない）。訳は watchError に出る。"""
+    mod, client = srv["mod"], srv["client"]
+    watcher = mod.start_watchers(srv["bridge"])
+    try:
+        _kill_reader(srv, watcher, "root_a")
+        assert watcher.check() == ["root_a"]
+        _kill_reader(srv, watcher, "root_a")
+
+        assert watcher.check() == []
+        assert watcher.restarts["root_a"] == 1
+        root = client.get("/api/status").json()["roots"][0]
+        assert root["watching"] is False
+        assert root["watchError"]
+
+        # 間をあければ、また張り直す
+        watcher.last_restart["root_a"] -= mod.WATCH_RESTART_GAP_SEC + 1
+        assert watcher.check() == ["root_a"]
+        assert watcher.restarts["root_a"] == 2
+        assert watcher.is_watching("root_a") is True
+    finally:
+        watcher.observer.stop()
+
+
+def test_scan_tick_survives_a_failing_scan_and_says_so(srv):
+    """走査が落ちても、見回りは続く（終わると、保険の走査も止まり、同期が全部止まる）。訳は scanError に出る。"""
+    mod, bridge, scanner, client = srv["mod"], srv["bridge"], srv["scanner"], srv["client"]
+    assert client.get("/api/status").json()["roots"][0]["scanError"] is None
+
+    calls = {"n": 0}
+    real = scanner.scan
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("simulated scan failure")
+        return real()
+
+    scanner.scan = flaky
+    scanner.touch()
+    last = {}
+    t = time.time()
+    mod.scan_tick(bridge, last, t)  # 静穏待ちの始まり
+    mod.scan_tick(bridge, last, t + 2.0)  # 走査 → 失敗。例外は外へ出ない
+    assert calls["n"] == 1
+    assert scanner.dirty is True
+    assert "simulated scan failure" in client.get("/api/status").json()["roots"][0]["scanError"]
+
+    mod.scan_tick(bridge, last, t + 2.1)  # 失敗の直後は、すぐにはやり直さない
+    assert calls["n"] == 1
+
+    mod.scan_tick(bridge, last, t + 4.0)  # 静穏待ちの後に、やり直す
+    assert calls["n"] == 2
+    assert scanner.dirty is False
+    assert client.get("/api/status").json()["roots"][0]["scanError"] is None
+
+
+def test_scan_tick_keeps_the_old_timing(srv):
+    """刻みの中身は前のまま: 汚れてから静穏待ち（1.5 秒）の後に走査・汚れていなければ 60 秒ごとの保険の走査。"""
+    mod, bridge, scanner = srv["mod"], srv["bridge"], srv["scanner"]
+    rev0 = scanner.rev
+    (srv["dir"] / "a.txt").write_text("v2", encoding="utf-8")
+    scanner.touch()
+    last = {}
+    t = time.time()
+    mod.scan_tick(bridge, last, t)
+    mod.scan_tick(bridge, last, t + 1.0)
+    assert scanner.rev == rev0 and scanner.dirty is True  # まだ走査しない
+    mod.scan_tick(bridge, last, t + 1.6)
+    assert scanner.rev == rev0 + 1 and scanner.dirty is False
+
+    (srv["dir"] / "a.txt").write_text("v3", encoding="utf-8")  # 誰も touch しない変化
+    mod.scan_tick(bridge, last, scanner.last_scan + 59.0)
+    assert scanner.rev == rev0 + 1
+    mod.scan_tick(bridge, last, scanner.last_scan + 60.5)
+    assert scanner.rev == rev0 + 2
+
+
+def test_scan_skips_a_dir_that_vanishes_between_listing_and_stat(srv, monkeypatch):
+    """一覧に出たディレクトリが、stat の前に消えても、走査は落ちない（その 1 つを飛ばす）。"""
+    mod, scanner, d = srv["mod"], srv["scanner"], srv["dir"]
+    (d / "gone").mkdir()
+    (d / "stay").mkdir()
+    (d / "stay" / "f.txt").write_text("f", encoding="utf-8")
+    real_stat = os.stat
+
+    def fake(path, *a, **k):
+        if str(path).endswith(os.sep + "gone"):
+            raise FileNotFoundError(path)
+        return real_stat(path, *a, **k)
+
+    monkeypatch.setattr(mod.os, "stat", fake)
+    scanner.scan()
+    assert "stay/f.txt" in scanner.meta
+    assert "gone" not in scanner.meta
+
 # ---------- 改名・移動（T-0691） ----------
 def test_move_renames_on_disk_and_updates_the_listing_at_once(srv, tmp_path):
     d = srv["dir"]
